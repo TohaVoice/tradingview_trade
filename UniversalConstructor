@@ -1,5 +1,5 @@
 //@version=5
-indicator("Универсальный конструктор стратегий (Мосбиржа / ICE)", overlay=true)
+indicator("Универсальный конструктор стратегий v2 (Честный расчёт)", overlay=true)
 
 // --- 1. НАПРАВЛЕНИЕ И МАСШТАБ ИНСТРУМЕНТА ---
 dir_mode      = input.string("Только Long", "Направление входа", options=["Только Long", "Только Short", "По тренду (EMA 50)"])
@@ -14,12 +14,12 @@ exit_h        = input.int(12, "Час выхода (МСК)", minval=0, maxval=2
 exit_m        = input.int(57, "Минута выхода (МСК)", minval=0, maxval=59)
 
 // --- 3. УПРАВЛЕНИЕ РИСКОМ (В ПУНКТАХ МОСБИРЖИ) ---
-sl_moex       = input.float(3.5, "Стоп-лосс (пункты Мосбиржи)", step=0.1)
+sl_moex       = input.float(3.3, "Стоп-лосс (пункты Мосбиржи)", step=0.1, minval=0.1)
 use_tp        = input.bool(true, "Использовать тейк-профит?")
-tp_moex       = input.float(8.0, "Тейк-профит (пункты Мосбиржи)", step=0.5)
+tp_moex       = input.float(8.0, "Тейк-профит (пункты Мосбиржи)", step=0.5, minval=0.1)
 
 use_trail     = input.bool(false, "Включить трейлинг-стоп?")
-trail_moex    = input.float(3.5, "Отступ трейлинг-стопа (пункты Мосбиржи)", step=0.1)
+trail_moex    = input.float(3.5, "Отступ трейлинг-стопа (пункты Мосбиржи)", step=0.1, minval=0.1)
 
 // Перевод пунктов Мосбиржи в пункты открытого графика TradingView
 float sl_pts    = sl_moex * scale_mult
@@ -45,7 +45,7 @@ var int win_trades      = 0
 var float gross_profit  = 0.0
 var float gross_loss    = 0.0
 
-// Сброс дневного счётчика (если выход по времени выключен, позиция переносится через ночь)
+// Сброс дневного счётчика в начале нового дня
 if ta.change(time("D")) != 0
     total_days += 1
     traded_today := false
@@ -53,7 +53,7 @@ if ta.change(time("D")) != 0
 bool is_entry_bar = (h == entry_h and m == entry_m)
 bool is_exit_bar  = use_time_exit and ((h > exit_h) or (h == exit_h and m >= exit_m))
 
-// 1. ВХОД В ПОЗИЦИЮ
+// --- 1. ВХОД В ПОЗИЦИЮ ---
 if is_entry_bar and not traded_today and trade_dir == 0 and not is_exit_bar
     int target_dir = 0
     if dir_mode == "Только Long"
@@ -70,25 +70,17 @@ if is_entry_bar and not traded_today and trade_dir == 0 and not is_exit_bar
         trades_count  += 1
         
         if target_dir == 1
-            extreme_price := high
+            extreme_price := open
             current_stop  := entry_price - sl_pts
-            if use_trail
-                current_stop := math.max(current_stop, extreme_price - trail_pts)
             label.new(bar_index, low, "BUY", style=label.style_label_up, color=color.blue, textcolor=color.white, size=size.tiny)
         else
-            extreme_price := low
+            extreme_price := open
             current_stop  := entry_price + sl_pts
-            if use_trail
-                current_stop := math.min(current_stop, extreme_price + trail_pts)
             label.new(bar_index, high, "SELL", style=label.style_label_down, color=color.purple, textcolor=color.white, size=size.tiny)
 
-// 2. СОПРОВОЖДЕНИЕ LONG
+// --- 2. ЧЕСТНОЕ СОПРОВОЖДЕНИЕ LONG ---
 if trade_dir == 1
-    if not is_entry_bar
-        extreme_price := math.max(extreme_price, high)
-        if use_trail
-            current_stop := math.max(current_stop, extreme_price - trail_pts)
-
+    // Сначала проверяем, не выбило ли текущий стоп просадкой текущей свечи
     if low <= current_stop
         float pnl = (current_stop - entry_price) / scale_mult
         if pnl > 0
@@ -100,12 +92,14 @@ if trade_dir == 1
             label.new(bar_index, current_stop, "SL " + str.tostring(pnl, "#.##"), style=label.style_label_up, color=color.red, textcolor=color.white, size=size.tiny)
         trade_dir := 0
 
+    // Если стоп выдержал — проверяем достижение тейк-профита
     else if use_tp and high >= entry_price + tp_pts
         gross_profit += tp_moex
         win_trades += 1
         trade_dir := 0
         label.new(bar_index, high, "TP +" + str.tostring(tp_moex, "#.##"), style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
 
+    // Если позиция жива — проверяем выход по времени
     else if is_exit_bar
         float pnl = (open - entry_price) / scale_mult
         if pnl > 0
@@ -116,13 +110,14 @@ if trade_dir == 1
         trade_dir := 0
         label.new(bar_index, high, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.##"), style=label.style_label_down, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
 
-// 3. СОПРОВОЖДЕНИЕ SHORT
-else if trade_dir == -1
-    if not is_entry_bar
-        extreme_price := math.min(extreme_price, low)
-        if use_trail
-            current_stop := math.min(current_stop, extreme_price + trail_pts)
+    // И только после закрытия свечи подтягиваем трейлинг-стоп для СЛЕДУЮЩЕЙ свечи
+    else if use_trail
+        extreme_price := math.max(extreme_price, high)
+        current_stop := math.max(current_stop, extreme_price - trail_pts)
 
+// --- 3. ЧЕСТНОЕ СОПРОВОЖДЕНИЕ SHORT ---
+else if trade_dir == -1
+    // Сначала проверяем, не выбило ли текущий стоп ростом текущей свечи
     if high >= current_stop
         float pnl = (entry_price - current_stop) / scale_mult
         if pnl > 0
@@ -134,12 +129,14 @@ else if trade_dir == -1
             label.new(bar_index, current_stop, "SL " + str.tostring(pnl, "#.##"), style=label.style_label_down, color=color.red, textcolor=color.white, size=size.tiny)
         trade_dir := 0
 
+    // Если стоп выдержал — проверяем достижение тейк-профита
     else if use_tp and low <= entry_price - tp_pts
         gross_profit += tp_moex
         win_trades += 1
         trade_dir := 0
         label.new(bar_index, low, "TP +" + str.tostring(tp_moex, "#.##"), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.tiny)
 
+    // Если позиция жива — проверяем выход по времени
     else if is_exit_bar
         float pnl = (entry_price - open) / scale_mult
         if pnl > 0
@@ -150,11 +147,15 @@ else if trade_dir == -1
         trade_dir := 0
         label.new(bar_index, low, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.##"), style=label.style_label_up, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
 
-// Визуализация
+    // И только после закрытия свечи подтягиваем трейлинг-стоп для СЛЕДУЮЩЕЙ свечи
+    else if use_trail
+        extreme_price := math.min(extreme_price, low)
+        current_stop := math.min(current_stop, extreme_price + trail_pts)
+
+// --- ВИЗУАЛИЗАЦИЯ И ТАБЛИЦА РЕЗУЛЬТАТОВ ---
 plot(trade_dir != 0 ? current_stop : na, "Уровень стопа", color=color.red, style=plot.style_linebr, linewidth=2)
 bgcolor(trade_dir != 0 ? color.new(color.blue, 90) : na)
 
-// Таблица результатов (считает всё сразу в пунктах Мосбиржи!)
 float net_pnl       = gross_profit - gross_loss
 float avg_per_day   = total_days > 0 ? net_pnl / float(total_days) : 0.0
 float win_rate      = trades_count > 0 ? (win_trades / float(trades_count)) * 100.0 : 0.0
