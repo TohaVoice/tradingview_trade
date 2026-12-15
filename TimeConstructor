@@ -1,0 +1,108 @@
+//@version=5
+indicator("1. Конструктор ВРЕМЕНИ (Мосбиржа / ICE)", overlay=true)
+
+dir_mode       = input.string("Только Long", "Направление входа", options=["Только Long", "Только Short", "По утру (12:30 -> 14:00)", "По объёму (VWAP)", "Старший тренд (EMA 50 4H)", "EMA 50 текущего ТФ"])
+scale_mult     = input.float(10.0, "Множитель шкалы (10 CC1!, 1 GOLD/NASD)", step=0.1, minval=0.001)
+
+use_prev_close = input.bool(false, "Брать цену закрытия сессии? (игнорирует время входа)")
+prev_h         = input.int(19, "Час закрытия вечерней сессии (МСК)", minval=0, maxval=23)
+prev_m         = input.int(54, "Минута закрытия вечерней сессии (МСК)", minval=0, maxval=59)
+
+entry_h        = input.int(12, "Час входа (МСК)", minval=0, maxval=23)
+entry_m        = input.int(33, "Минута входа (МСК)", minval=0, maxval=59)
+
+use_time_exit  = input.bool(true, "Выходить по времени?")
+exit_h         = input.int(12, "Час выхода (МСК)", minval=0, maxval=23)
+exit_m         = input.int(57, "Минута выхода (МСК)", minval=0, maxval=59)
+
+sl_moex        = input.float(3.3, "Стоп-лосс (п. МБ)", step=0.1, minval=0.1)
+use_tp         = input.bool(true, "Использовать тейк-профит?")
+tp_moex        = input.float(8.0, "Тейк-профит (п. МБ)", step=0.5, minval=0.1)
+use_trail      = input.bool(false, "Включить трейлинг-стоп?")
+trail_moex     = input.float(3.5, "Отступ трейлинга (п. МБ)", step=0.1, minval=0.1)
+
+sl_pts = sl_moex * scale_mult, tp_pts = tp_moex * scale_mult, trail_pts = trail_moex * scale_mult
+ema_curr = ta.ema(close, 50)
+ema_4h   = request.security(syminfo.tickerid, "240", ta.ema(close, 50)[1], lookahead=barmerge.lookahead_on)
+vwap_val = ta.vwap(hlc3)
+
+plot(dir_mode == "EMA 50 текущего ТФ" ? ema_curr : na, "EMA 50", color=color.orange)
+plot(dir_mode == "Старший тренд (EMA 50 4H)" ? ema_4h : na, "EMA 4H", color=color.purple)
+plot(dir_mode == "По объёму (VWAP)" ? vwap_val : na, "VWAP", color=color.aqua)
+
+int h = hour(time, "Europe/Moscow"), int m = minute(time, "Europe/Moscow")
+var float eu_open = na, var float entry_p = na, var float cur_sl = na, var float ext_p = na
+var int t_dir = 0, var bool t_today = false, var int entry_day = na
+var int tot_days = 0, var int tot_trades = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0
+
+int cur_day = year * 10000 + month * 100 + dayofmonth
+if ta.change(time("D")) != 0
+    tot_days += 1, t_today := false, eu_open := na
+if h == 12 and m == 30 and na(eu_open)
+    eu_open := open
+
+can_exit = use_prev_close ? (not na(entry_day) and cur_day != entry_day) : true
+is_exit  = use_time_exit and can_exit and (h > exit_h or (h == exit_h and m >= exit_m))
+
+f_dir(float rp, float ec, float e4, float vw, float eo) =>
+    dir_mode == "Только Long" ? 1 : dir_mode == "Только Short" ? -1 : dir_mode == "По утру (12:30 -> 14:00)" ? (not na(eo) ? (rp > eo ? 1 : (rp < eo ? -1 : 0)) : 0) : dir_mode == "По объёму (VWAP)" ? (rp > vw ? 1 : -1) : dir_mode == "Старший тренд (EMA 50 4H)" ? (rp > e4 ? 1 : -1) : (rp > ec ? 1 : -1)
+
+bool skip_bar = false
+if t_dir == 0 and not t_today
+    bool trig = use_prev_close ? (h == prev_h and m == prev_m) : (h == entry_h and m == entry_m and not is_exit)
+    if trig
+        float ep = use_prev_close ? close : open
+        int td = f_dir(ep, use_prev_close ? ema_curr : ema_curr[1], ema_4h, use_prev_close ? vwap_val : vwap_val[1], eu_open)
+        if td != 0
+            entry_p := ep, t_dir := td, t_today := true, entry_day := cur_day, tot_trades += 1, ext_p := ep, skip_bar := use_prev_close
+            cur_sl := td == 1 ? entry_p - sl_pts : entry_p + sl_pts
+            label.new(bar_index, td == 1 ? low : high, td == 1 ? "BUY" : "SELL", style=td == 1 ? label.style_label_up : label.style_label_down, color=color.blue, textcolor=color.white, size=size.tiny)
+
+if t_dir == 1 and not skip_bar
+    float f_sl = open <= cur_sl ? open : cur_sl
+    if low <= cur_sl
+        float pnl = (f_sl - entry_p) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, f_sl, (pnl > 0 ? "TR +" : "SL ") + str.tostring(pnl, "#.#"), style=pnl > 0 ? label.style_label_down : label.style_label_up, color=pnl > 0 ? color.lime : color.red, textcolor=pnl > 0 ? color.black : color.white, size=size.tiny)
+    else if use_tp and high >= entry_p + tp_pts
+        float pnl = ((open >= entry_p + tp_pts ? open : entry_p + tp_pts) - entry_p) / scale_mult
+        g_prof += pnl, wins += 1, t_dir := 0
+        label.new(bar_index, entry_p + tp_pts, "TP +" + str.tostring(pnl, "#.#"), style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
+    else if is_exit
+        float pnl = (open - entry_p) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, high, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#"), style=label.style_label_down, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
+    else if use_trail
+        ext_p := math.max(ext_p, high), cur_sl := math.max(cur_sl, ext_p - trail_pts)
+
+else if t_dir == -1 and not skip_bar
+    float f_sl = open >= cur_sl ? open : cur_sl
+    if high >= cur_sl
+        float pnl = (entry_p - f_sl) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, f_sl, (pnl > 0 ? "TR +" : "SL ") + str.tostring(pnl, "#.#"), style=pnl > 0 ? label.style_label_up : label.style_label_down, color=pnl > 0 ? color.lime : color.red, textcolor=pnl > 0 ? color.black : color.white, size=size.tiny)
+    else if use_tp and low <= entry_p - tp_pts
+        float pnl = (entry_p - (open <= entry_p - tp_pts ? open : entry_p - tp_pts)) / scale_mult
+        g_prof += pnl, wins += 1, t_dir := 0
+        label.new(bar_index, entry_p - tp_pts, "TP +" + str.tostring(pnl, "#.#"), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.tiny)
+    else if is_exit
+        float pnl = (entry_p - open) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, low, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#"), style=label.style_label_up, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
+    else if use_trail
+        ext_p := math.min(ext_p, low), cur_sl := math.min(cur_sl, ext_p + trail_pts)
+
+plot(t_dir != 0 ? cur_sl : na, "Стоп", color=color.red, style=plot.style_linebr, linewidth=2)
+bgcolor(t_dir != 0 ? color.new(color.blue, 90) : na)
+
+net = g_prof - g_loss, avg_d = tot_days > 0 ? net / tot_days : 0.0, avg_w = wins > 0 ? g_prof / wins : 0.0
+wr = tot_trades > 0 ? (wins / float(tot_trades)) * 100.0 : 0.0, pf = g_loss > 0 ? g_prof / g_loss : na
+var table st = table.new(position.top_right, 2, 7, bgcolor=color.new(color.black, 15), border_width=1)
+if barstate.islast
+    table.cell(st, 0, 0, "Торговых дней:", text_color=color.white), table.cell(st, 1, 0, str.tostring(tot_days), text_color=color.aqua)
+    table.cell(st, 0, 1, "Всего сделок:", text_color=color.white), table.cell(st, 1, 1, str.tostring(tot_trades), text_color=color.yellow)
+    table.cell(st, 0, 2, "Прибыльных:", text_color=color.white), table.cell(st, 1, 2, str.tostring(wins) + " (" + str.tostring(wr, "#.#") + "%)", text_color=color.white)
+    table.cell(st, 0, 3, "Средняя прибыль:", text_color=color.white), table.cell(st, 1, 3, str.tostring(avg_w, "#.##"), text_color=color.lime)
+    table.cell(st, 0, 4, "Profit Factor:", text_color=color.white), table.cell(st, 1, 4, na(pf) ? "—" : str.tostring(pf, "#.##"), text_color=pf >= 1.4 ? color.green : color.red)
+    table.cell(st, 0, 5, "Чистый итог (п. МБ):", text_color=color.white), table.cell(st, 1, 5, str.tostring(net, "#.##"), text_color=net >= 0 ? color.green : color.red)
+    table.cell(st, 0, 6, "Среднее в день:", text_color=color.white), table.cell(st, 1, 6, str.tostring(avg_d, "#.##"), text_color=avg_d >= 0 ? color.green : color.red)
