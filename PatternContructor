@@ -1,0 +1,133 @@
+//@version=5
+indicator("2. Конструктор ПАТТЕРНОВ v2.2", overlay=true)
+
+// --- 1. ИНСТРУМЕНТ И ТАЙМФРЕЙМ ---
+g1 = "1. ИНСТРУМЕНТ И ТАЙМФРЕЙМ"
+scale_mult     = input.float(10.0, "Множитель шкалы (10 CC1!, 1 GOLD/NASD)", step=0.1, minval=0.001, group=g1)
+tf_preset      = input.string("15m (Базовый)", "Пресет под таймфрейм", options=["1m (Скальп)", "3m (Быстрый)", "15m (Базовый)", "30m (Средний)", "1H (Позиционный)"], group=g1)
+use_manual     = input.bool(false, "Включить ручные цифры (перекрывают пресет)", group=g1)
+man_chan_len   = input.int(20, "Период канала свечей (ручной)", minval=5, maxval=100, group=g1)
+
+// --- 2. ПАТТЕРНЫ И ФИЛЬТРЫ ВХОДА ---
+g2 = "2. ПАТТЕРНЫ И ФИЛЬТРЫ"
+pat_type       = input.string("Все 4 паттерна", "Выбор паттерна", options=["1. Отбой + RSI", "2. Пин-бар + Объём", "3. Пробой вчерашнего High (Long)", "4. Пробой вчерашнего Low (Short)", "Пробой вчерашнего дня (L+S)", "Все 4 паттерна"], group=g2)
+level_src      = input.string("Вчерашний день (PDH/PDL)", "Базовый уровень", options=["Вчерашний день (PDH/PDL)", "Канал за N свечей"], group=g2)
+vol_mult       = input.float(1.2, "Множитель объёма (к среднему за 20)", step=0.1, minval=0.5, group=g2)
+max_trades_day = input.int(1, "Максимум сделок в день", minval=1, maxval=20, group=g2)
+
+// --- 3. УПРАВЛЕНИЕ РИСКОМ И ПРИБЫЛЬЮ ---
+g3 = "3. РИСК И ПРИБЫЛЬ (ПУНКТЫ МОСБИРЖИ)"
+man_sl_moex    = input.float(5.0, "Стоп-лосс (ручной)", step=0.1, minval=0.1, group=g3)
+use_tp         = input.bool(true, "Использовать тейк-профит?", group=g3)
+man_tp_moex    = input.float(12.0, "Тейк-профит (ручной)", step=0.5, minval=0.1, group=g3)
+use_trail      = input.bool(false, "Включить трейлинг-стоп?", group=g3)
+man_trail_moex = input.float(5.0, "Отступ трейлинга (ручной)", step=0.1, minval=0.1, group=g3)
+
+// --- 4. ВРЕМЕННОЕ ОКНО ---
+g4 = "4. ВРЕМЕННОЕ ОКНО (МСК)"
+pat_start_h    = input.int(12, "Старт поиска (Час МСК)", minval=0, maxval=23, group=g4)
+pat_start_m    = input.int(30, "Старт поиска (Мин МСК)", minval=0, maxval=59, group=g4)
+use_time_exit  = input.bool(true, "Закрывать сделку в конце окна?", group=g4)
+exit_h         = input.int(22, "Час выхода (МСК)", minval=0, maxval=23, group=g4)
+exit_m         = input.int(45, "Минута выхода (МСК)", minval=0, maxval=59, group=g4)
+
+// --- РАСЧЁТ ПАРАМЕТРОВ ПО ПРЕСЕТУ ИЛИ ВРУЧНУЮ ---
+int chan_len     = use_manual ? man_chan_len : (tf_preset == "1m (Скальп)" ? 50 : tf_preset == "3m (Быстрый)" ? 25 : tf_preset == "15m (Базовый)" ? 20 : tf_preset == "30m (Средний)" ? 14 : 12)
+float sl_moex    = use_manual ? man_sl_moex : (tf_preset == "1m (Скальп)" ? 2.2 : tf_preset == "3m (Быстрый)" ? 3.3 : tf_preset == "15m (Базовый)" ? 5.0 : tf_preset == "30m (Средний)" ? 7.0 : 10.0)
+float tp_moex    = use_manual ? man_tp_moex : (tf_preset == "1m (Скальп)" ? 5.5 : tf_preset == "3m (Быстрый)" ? 8.0 : tf_preset == "15m (Базовый)" ? 12.0 : tf_preset == "30m (Средний)" ? 16.0 : 22.0)
+float trail_moex = use_manual ? man_trail_moex : sl_moex
+
+sl_pts = sl_moex * scale_mult, tp_pts = tp_moex * scale_mult, trail_pts = trail_moex * scale_mult
+rsi_val = ta.rsi(close, 14), vol_avg = ta.sma(volume, 20)
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+res_lvl = level_src == "Вчерашний день (PDH/PDL)" ? pdh : ta.highest(high, chan_len)[1]
+sup_lvl = level_src == "Вчерашний день (PDH/PDL)" ? pdl : ta.lowest(low, chan_len)[1]
+
+plot(res_lvl, "Сопротивление", color=color.new(color.green, 30))
+plot(sup_lvl, "Поддержка", color=color.new(color.red, 30))
+
+int h = hour(time, "Europe/Moscow"), int m = minute(time, "Europe/Moscow")
+var float entry_p = na, var float cur_sl = na, var float ext_p = na
+var int t_dir = 0, var int t_today = 0
+var int tot_days = 0, var int tot_trades = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0
+
+if ta.change(time("D")) != 0
+    tot_days += 1, t_today := 0
+
+high_vol = volume >= vol_avg * vol_mult, body = math.abs(close - open)
+u_wick = high - math.max(open, close), l_wick = math.min(open, close) - low
+b_long = low <= sup_lvl and close > sup_lvl and close > open and rsi_val < 38
+b_short = high >= res_lvl and close < res_lvl and close < open and rsi_val > 62
+f_long = low < sup_lvl and close > sup_lvl and l_wick > body * 1.5 and high_vol
+f_short = high > res_lvl and close < res_lvl and u_wick > body * 1.5 and high_vol
+br_long = close > res_lvl and close[1] <= res_lvl and high_vol
+br_short = close < sup_lvl and close[1] >= sup_lvl and high_vol
+
+is_exit  = use_time_exit and (h > exit_h or (h == exit_h and m >= exit_m))
+in_pat_w = (h > pat_start_h or (h == pat_start_h and m >= pat_start_m)) and (not use_time_exit or (h < exit_h or (h == exit_h and m < exit_m)))
+
+int p_sig = 0, string p_lbl = ""
+if in_pat_w and t_dir == 0 and t_today < max_trades_day
+    if (pat_type == "1. Отбой + RSI" or pat_type == "Все 4 паттерна")
+        p_sig := b_long ? 1 : (b_short ? -1 : 0), p_lbl := b_long ? "ОТБОЙ L" : "ОТБОЙ S"
+    if p_sig == 0 and (pat_type == "2. Пин-бар + Объём" or pat_type == "Все 4 паттерна")
+        p_sig := f_long ? 1 : (f_short ? -1 : 0), p_lbl := f_long ? "ПИН L" : "ПИН S"
+    if p_sig == 0 and (pat_type == "3. Пробой вчерашнего High (Long)" or pat_type == "Пробой вчерашнего дня (L+S)" or pat_type == "Все 4 паттерна") and br_long
+        p_sig := 1, p_lbl := "ПРОБОЙ L"
+    if p_sig == 0 and (pat_type == "4. Пробой вчерашнего Low (Short)" or pat_type == "Пробой вчерашнего дня (L+S)" or pat_type == "Все 4 паттерна") and br_short
+        p_sig := -1, p_lbl := "ПРОБОЙ S"
+
+bool skip_bar = false
+if p_sig != 0
+    entry_p := close, t_dir := p_sig, t_today += 1, tot_trades += 1, ext_p := close, skip_bar := true
+    cur_sl := p_sig == 1 ? entry_p - sl_pts : entry_p + sl_pts
+    label.new(bar_index, p_sig == 1 ? low : high, p_lbl, style=p_sig == 1 ? label.style_label_up : label.style_label_down, color=p_sig == 1 ? color.blue : color.purple, textcolor=color.white, size=size.tiny)
+
+if t_dir == 1 and not skip_bar
+    float f_sl = open <= cur_sl ? open : cur_sl
+    if low <= cur_sl
+        float pnl = (f_sl - entry_p) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, f_sl, (pnl > 0 ? "TR +" : "SL ") + str.tostring(pnl, "#.#"), style=pnl > 0 ? label.style_label_down : label.style_label_up, color=pnl > 0 ? color.lime : color.red, textcolor=pnl > 0 ? color.black : color.white, size=size.tiny)
+    else if use_tp and high >= entry_p + tp_pts
+        float pnl = ((open >= entry_p + tp_pts ? open : entry_p + tp_pts) - entry_p) / scale_mult
+        g_prof += pnl, wins += 1, t_dir := 0
+        label.new(bar_index, entry_p + tp_pts, "TP +" + str.tostring(pnl, "#.#"), style=label.style_label_down, color=color.green, textcolor=color.white, size=size.tiny)
+    else if is_exit
+        float pnl = (open - entry_p) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, high, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#"), style=label.style_label_down, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
+    else if use_trail
+        ext_p := math.max(ext_p, high), cur_sl := math.max(cur_sl, ext_p - trail_pts)
+
+else if t_dir == -1 and not skip_bar
+    float f_sl = open >= cur_sl ? open : cur_sl
+    if high >= cur_sl
+        float pnl = (entry_p - f_sl) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, f_sl, (pnl > 0 ? "TR +" : "SL ") + str.tostring(pnl, "#.#"), style=pnl > 0 ? label.style_label_up : label.style_label_down, color=pnl > 0 ? color.lime : color.red, textcolor=pnl > 0 ? color.black : color.white, size=size.tiny)
+    else if use_tp and low <= entry_p - tp_pts
+        float pnl = (entry_p - (open <= entry_p - tp_pts ? open : entry_p - tp_pts)) / scale_mult
+        g_prof += pnl, wins += 1, t_dir := 0
+        label.new(bar_index, entry_p - tp_pts, "TP +" + str.tostring(pnl, "#.#"), style=label.style_label_up, color=color.green, textcolor=color.white, size=size.tiny)
+    else if is_exit
+        float pnl = (entry_p - open) / scale_mult
+        g_prof += pnl > 0 ? pnl : 0, wins += pnl > 0 ? 1 : 0, g_loss += pnl <= 0 ? math.abs(pnl) : 0, t_dir := 0
+        label.new(bar_index, low, (pnl >= 0 ? "+" : "") + str.tostring(pnl, "#.#"), style=label.style_label_up, color=pnl >= 0 ? color.teal : color.orange, textcolor=color.white, size=size.tiny)
+    else if use_trail
+        ext_p := math.min(ext_p, low), cur_sl := math.min(cur_sl, ext_p + trail_pts)
+
+plot(t_dir != 0 ? cur_sl : na, "Стоп", color=color.red, style=plot.style_linebr, linewidth=2)
+bgcolor(t_dir != 0 ? color.new(color.blue, 90) : na)
+
+net = g_prof - g_loss, avg_d = tot_days > 0 ? net / tot_days : 0.0, avg_w = wins > 0 ? g_prof / wins : 0.0
+wr = tot_trades > 0 ? (wins / float(tot_trades)) * 100.0 : 0.0, pf = g_loss > 0 ? g_prof / g_loss : na
+var table st = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 15), border_width=1)
+if barstate.islast
+    table.cell(st, 0, 0, "Дней / Сделок:", text_color=color.white), table.cell(st, 1, 0, str.tostring(tot_days) + " / " + str.tostring(tot_trades), text_color=color.aqua)
+    table.cell(st, 0, 1, "Прибыльных:", text_color=color.white), table.cell(st, 1, 1, str.tostring(wins) + " (" + str.tostring(wr, "#.#") + "%)", text_color=color.white)
+    table.cell(st, 0, 2, "Средняя прибыль:", text_color=color.white), table.cell(st, 1, 2, str.tostring(avg_w, "#.##"), text_color=color.lime)
+    table.cell(st, 0, 3, "Profit Factor:", text_color=color.white), table.cell(st, 1, 3, na(pf) ? "—" : str.tostring(pf, "#.##"), text_color=pf >= 1.4 ? color.green : color.red)
+    table.cell(st, 0, 4, "Чистый итог (п. МБ):", text_color=color.white), table.cell(st, 1, 4, str.tostring(net, "#.##"), text_color=net >= 0 ? color.green : color.red)
+    table.cell(st, 0, 5, "Среднее в день:", text_color=color.white), table.cell(st, 1, 5, str.tostring(avg_d, "#.##"), text_color=avg_d >= 0 ? color.green : color.red)
