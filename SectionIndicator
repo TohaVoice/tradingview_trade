@@ -1,0 +1,79 @@
+//@version=5
+indicator("Индикатор ЦЕНОВЫХ КОРИДОРОВ (Справа налево)", overlay=true, max_lines_count=200, max_labels_count=200, max_boxes_count=100)
+
+// --- НАСТРОЙКИ ИНДИКАТОРА ---
+mode      = input.string("Только текущие N свечей", "Режим отрисовки", options=["Только текущие N свечей", "Блоками по N свечей (вся история)"])
+lookback  = input.int(100, "Длина коридора (количество свечей N)", minval=15, maxval=500)
+zone_pts  = input.float(10.0, "Допуск касания линии (пункты графика)", step=1.0, minval=0.1)
+blocks_cn = input.int(10, "Макс. число блоков (для режима истории)", minval=1, maxval=40)
+
+// Функция поиска и отрисовки коридора для отрезка от offset_end до offset_start (справа налево)
+f_draw_corridor(int start_idx, int end_idx) =>
+    // 1. Находим максимум и минимум на этом отрезке
+    float hh = high[start_idx]
+    float ll = low[start_idx]
+    for i = start_idx to end_idx
+        if high[i] > hh
+            hh := high[i]
+        if low[i] < ll
+            ll := low[i]
+
+    float mid = (hh + ll) / 2.0
+    float step_up = (hh - mid) / 15.0
+    float step_dn = (mid - ll) / 15.0
+
+    // 2. Ищем верхнюю границу с наибольшим числом касаний сверху
+    float best_top = hh
+    int max_top_hits = 0
+    if step_up > 0
+        for j = 1 to 15
+            float lvl = mid + j * step_up
+            int hits = 0
+            for i = start_idx to end_idx
+                if high[i] >= lvl - zone_pts and high[i] <= lvl + zone_pts and close[i] <= lvl
+                    hits += 1
+            if hits > max_top_hits
+                max_top_hits := hits
+                best_top := lvl
+
+    // 3. Ищем нижнюю границу с наибольшим числом касаний снизу
+    float best_bot = ll
+    int max_bot_hits = 0
+    if step_dn > 0
+        for j = 1 to 15
+            float lvl = mid - j * step_dn
+            int hits = 0
+            for i = start_idx to end_idx
+                if low[i] <= lvl + zone_pts and low[i] >= lvl - zone_pts and close[i] >= lvl
+                    hits += 1
+            if hits > max_bot_hits
+                max_bot_hits := hits
+                best_bot := lvl
+
+    // 4. Рисуем линии, заливку и ярлыки с ценой и числом касаний
+    int x_left  = bar_index - end_idx
+    int x_right = bar_index - start_idx
+
+    line.new(x_left, best_top, x_right, best_top, color=color.red, width=2)
+    line.new(x_left, best_bot, x_right, best_bot, color=color.green, width=2)
+    box.new(x_left, best_top, x_right, best_bot, border_color=na, bgcolor=color.new(color.blue, 94))
+
+    label.new(x_right, best_top, "Верх: " + str.tostring(best_top, "#.##") + " (" + str.tostring(max_top_hits) + " кас.)", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+    label.new(x_right, best_bot, "Низ: " + str.tostring(best_bot, "#.##") + " (" + str.tostring(max_bot_hits) + " кас.)", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+
+// Выполняем расчёт только один раз на самой последней свече (работает мгновенно на любом тарифе!)
+if barstate.islast
+    // Очищаем старые объекты перед перерисовкой
+    for l in line.all
+        line.delete(l)
+    for lb in label.all
+        label.delete(lb)
+    for b in box.all
+        box.delete(b)
+
+    int total_blocks = mode == "Только текущие N свечей" ? 1 : blocks_cn
+    for k = 0 to total_blocks - 1
+        int s_idx = k * lookback
+        int e_idx = (k + 1) * lookback - 1
+        if bar_index >= e_idx
+            f_draw_corridor(s_idx, e_idx)
