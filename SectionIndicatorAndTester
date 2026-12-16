@@ -1,21 +1,25 @@
 //@version=5
-indicator("4. Коридоры: Визуал + Тестер v3.7", overlay=true, max_lines_count=400, max_labels_count=500, max_boxes_count=100)
+indicator("4. Коридоры + Коробки тестера v4.0", overlay=true, max_lines_count=400, max_labels_count=500, max_boxes_count=200)
 
 g1 = "1. ПАРАМЕТРЫ КОРИДОРА"
-lookback     = input.int(100, "Длина коридора (свечей N)", minval=15, maxval=300, group=g1)
-zone_pts     = input.float(15.0, "Допуск касания (пункты графика)", step=1.0, minval=0.5, group=g1)
-min_touches  = input.int(4, "Мин. касаний каждой границы", minval=2, maxval=30, group=g1)
+lookback      = input.int(25, "Длина коридора (свечей N)", minval=15, maxval=300, group=g1)
+zone_pts      = input.float(14.0, "Допуск касания (пункты графика)", step=1.0, minval=0.5, group=g1)
+min_touches   = input.int(5, "Мин. касаний каждой границы", minval=2, maxval=30, group=g1)
+max_width_pts = input.float(120.0, "Макс. ширина коридора (0 = без лимита)", step=10.0, minval=0.0, group=g1)
 
-g2 = "2. ВИЗУАЛЬНЫЙ ИНДИКАТОР (СПРАВА НАЛЕВО)"
-vis_mode     = input.string("Только текущие N свечей", "Режим отрисовки коридоров", options=["Только текущие N свечей", "Блоками по N свечей (вся история)", "Скрыть коробки"], group=g2)
-blocks_cn    = input.int(5, "Макс. число блоков (для истории)", minval=1, maxval=40, group=g2)
+g2 = "2. ВИЗУАЛ СПРАВА НАЛЕВО (ИСТОРИЯ)"
+vis_mode      = input.string("Только текущие N свечей", "Режим отрисовки (справа налево)", options=["Только текущие N свечей", "Блоками по N свечей (вся история)", "Скрыть коробки"], group=g2)
+blocks_cn     = input.int(5, "Макс. число блоков (для истории)", minval=1, maxval=40, group=g2)
 
 g3 = "3. ТОРГОВЫЙ ТЕСТЕР (СЛЕВА НАПРАВО)"
-enable_test  = input.bool(true, "Включить торговый тестер", group=g3)
-test_boxes   = input.int(5, "Глубина теста (кол-во боксов по N свечей)", minval=2, maxval=30, group=g3)
-sl_pts       = input.float(25.0, "Стоп-лосс за границей (пункты)", step=1.0, minval=1.0, group=g3)
-tp_mode      = input.string("80% коридора (не доходя до края)", "Цель (Тейк-профит)", options=["80% коридора (не доходя до края)", "Середина коридора (50%)", "Противоположная граница (100%)"], group=g3)
-max_t_day    = input.int(2, "Макс. сделок в день", minval=1, maxval=20, group=g3)
+enable_test   = input.bool(true, "Включить торговый тестер", group=g3)
+show_t_boxes  = input.bool(true, "Рисовать коробки, по которым входил тестер", group=g3)
+test_boxes    = input.int(10, "Глубина теста (кол-во боксов по N свечей)", minval=2, maxval=40, group=g3)
+sl_pts        = input.float(1.1, "Стоп-лосс за границей (пункты)", step=0.1, minval=0.1, group=g3)
+tp_mode       = input.string("Противоположная граница (100%)", "Уровень цели / активации", options=["80% коридора (не доходя до края)", "Середина коридора (50%)", "Противоположная граница (100%)"], group=g3)
+exit_type     = input.string("Трейлинг-стоп при достижении цели", "Действие при достижении цели", options=["Закрыть по Тейк-профиту", "Трейлинг-стоп при достижении цели"], group=g3)
+trail_pts     = input.float(19.0, "Отступ трейлинг-стопа (пункты)", step=1.0, minval=1.0, group=g3)
+max_t_day     = input.int(2, "Макс. сделок в день", minval=1, maxval=20, group=g3)
 
 f_find_corridor(int start_idx, int end_idx) =>
     float hh = high[start_idx]
@@ -57,8 +61,9 @@ f_find_corridor(int start_idx, int end_idx) =>
                 best_bot := lvl
     [best_top, max_top_hits, best_bot, max_bot_hits]
 
-// --- КОНТУР 1: ТОРГОВЫЙ ТЕСТЕР ---
+// --- КОНТУР 1: ТОРГОВЫЙ ТЕСТЕР (СЛЕВА НАПРАВО) ---
 var float entry_p = na, var int entry_bar = na, var float cur_sl = na, var float cur_tp = na
+var bool trail_active = false, var float ext_price = na
 var int t_dir = 0, var int t_today = 0
 var int tot_days = 0, var int closed_trades = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0
 
@@ -72,62 +77,100 @@ if in_test_zone and ta.change(time("D")) != 0
 bool skip_bar = false
 if enable_test and in_test_zone and t_dir == 0 and t_today < max_t_day and not barstate.islast
     [t_top, t_hits, b_bot, b_hits] = f_find_corridor(1, lookback)
-    bool valid_c = t_hits >= min_touches and b_hits >= min_touches and (t_top > b_bot + zone_pts * 2)
+    float cor_w = t_top - b_bot
+    bool width_ok = (cor_w > zone_pts * 2) and (max_width_pts == 0 or cor_w <= max_width_pts)
+    bool valid_c  = t_hits >= min_touches and b_hits >= min_touches and width_ok
 
     if valid_c
         bool sig_long  = low <= b_bot + zone_pts and low >= b_bot - zone_pts and close > b_bot and close > open
         bool sig_short = high >= t_top - zone_pts and high <= t_top + zone_pts and close < t_top and close < open
 
-        if sig_long
-            float w = t_top - b_bot
-            entry_p := close, entry_bar := bar_index, t_dir := 1, t_today += 1, skip_bar := true
-            cur_sl := b_bot - sl_pts
-            cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (b_bot + w * 0.8) : tp_mode == "Середина коридора (50%)" ? (b_bot + w * 0.5) : t_top
-            label.new(bar_index, low, "In LONG @ " + str.tostring(entry_p, "#.##"), style=label.style_label_up, color=color.blue, textcolor=color.white, size=size.small)
+        if sig_long or sig_short
+            // Рисуем коробку из N свечей, по которой тестер принял решение о входе
+            if show_t_boxes
+                box.new(bar_index - lookback, t_top, bar_index - 1, b_bot, border_color=color.new(color.orange, 20), border_style=line.style_dashed, border_width=1, bgcolor=color.new(color.orange, 93))
 
-        else if sig_short
-            float w = t_top - b_bot
-            entry_p := close, entry_bar := bar_index, t_dir := -1, t_today += 1, skip_bar := true
-            cur_sl := t_top + sl_pts
-            cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (t_top - w * 0.8) : tp_mode == "Середина коридора (50%)" ? (t_top - w * 0.5) : b_bot
-            label.new(bar_index, high, "In SHORT @ " + str.tostring(entry_p, "#.##"), style=label.style_label_down, color=color.purple, textcolor=color.white, size=size.small)
+            if sig_long
+                entry_p := close, entry_bar := bar_index, t_dir := 1, t_today += 1, skip_bar := true, trail_active := false, ext_price := close
+                cur_sl := b_bot - sl_pts
+                cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (b_bot + cor_w * 0.8) : tp_mode == "Середина коридора (50%)" ? (b_bot + cor_w * 0.5) : t_top
+                label.new(bar_index, low, "In LONG @ " + str.tostring(entry_p, "#.##"), style=label.style_label_up, color=color.blue, textcolor=color.white, size=size.small)
+
+            else if sig_short
+                entry_p := close, entry_bar := bar_index, t_dir := -1, t_today += 1, skip_bar := true, trail_active := false, ext_price := close
+                cur_sl := t_top + sl_pts
+                cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (t_top - cor_w * 0.8) : tp_mode == "Середина коридора (50%)" ? (t_top - cor_w * 0.5) : b_bot
+                label.new(bar_index, high, "In SHORT @ " + str.tostring(entry_p, "#.##"), style=label.style_label_down, color=color.purple, textcolor=color.white, size=size.small)
 
 if enable_test and t_dir == 1 and not skip_bar
     if low <= cur_sl
         float exit_p = open <= cur_sl ? open : cur_sl
         float pnl = exit_p - entry_p
-        g_loss += math.abs(pnl), closed_trades += 1, t_dir := 0
-        line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
-        label.new(bar_index, low, "STOP @ " + str.tostring(exit_p, "#.##") + " (" + str.tostring(pnl, "#.#") + ")", style=label.style_label_up, color=color.red, textcolor=color.white, size=size.small)
-    else if high >= cur_tp
-        float exit_p = open >= cur_tp ? open : cur_tp
-        float pnl = exit_p - entry_p
-        g_prof += pnl, wins += 1, closed_trades += 1, t_dir := 0
-        line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
-        label.new(bar_index, high, "Out LONG @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.small)
-    else if barstate.islast
-        label.new(bar_index, close, "В работе LONG @ " + str.tostring(close, "#.##"), style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+        if pnl > 0
+            g_prof += pnl, wins += 1
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.lime, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "Trail LONG @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_down, color=color.lime, textcolor=color.black, size=size.small)
+        else
+            g_loss += math.abs(pnl)
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "STOP @ " + str.tostring(exit_p, "#.##") + " (" + str.tostring(pnl, "#.#") + ")", style=label.style_label_up, color=color.red, textcolor=color.white, size=size.small)
+        closed_trades += 1, t_dir := 0, trail_active := false
+
+    else if not trail_active and high >= cur_tp
+        if exit_type == "Закрыть по Тейк-профиту"
+            float exit_p = open >= cur_tp ? open : cur_tp
+            float pnl = exit_p - entry_p
+            g_prof += pnl, wins += 1, closed_trades += 1, t_dir := 0
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "Out LONG @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.small)
+        else
+            trail_active := true, ext_price := high
+            cur_sl := math.max(cur_sl, ext_price - trail_pts)
+
+    else if trail_active
+        ext_price := math.max(ext_price, high)
+        cur_sl := math.max(cur_sl, ext_price - trail_pts)
 
 else if enable_test and t_dir == -1 and not skip_bar
     if high >= cur_sl
         float exit_p = open >= cur_sl ? open : cur_sl
         float pnl = entry_p - exit_p
-        g_loss += math.abs(pnl), closed_trades += 1, t_dir := 0
-        line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
-        label.new(bar_index, high, "STOP @ " + str.tostring(exit_p, "#.##") + " (" + str.tostring(pnl, "#.#") + ")", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
-    else if low <= cur_tp
-        float exit_p = open <= cur_tp ? open : cur_tp
-        float pnl = entry_p - exit_p
-        g_prof += pnl, wins += 1, closed_trades += 1, t_dir := 0
-        line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
-        label.new(bar_index, low, "Out SHORT @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
-    else if barstate.islast
-        label.new(bar_index, close, "В работе SHORT @ " + str.tostring(close, "#.##"), style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+        if pnl > 0
+            g_prof += pnl, wins += 1
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.lime, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "Trail SHORT @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small)
+        else
+            g_loss += math.abs(pnl)
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "STOP @ " + str.tostring(exit_p, "#.##") + " (" + str.tostring(pnl, "#.#") + ")", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+        closed_trades += 1, t_dir := 0, trail_active := false
 
-plot(enable_test and t_dir != 0 ? cur_sl : na, "Активный стоп", color=color.orange, style=plot.style_linebr, linewidth=2)
-plot(enable_test and t_dir != 0 ? cur_tp : na, "Активный тейк", color=color.lime, style=plot.style_linebr, linewidth=2)
+    else if not trail_active and low <= cur_tp
+        if exit_type == "Закрыть по Тейк-профиту"
+            float exit_p = open <= cur_tp ? open : cur_tp
+            float pnl = entry_p - exit_p
+            g_prof += pnl, wins += 1, closed_trades += 1, t_dir := 0
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "Out SHORT @ " + str.tostring(exit_p, "#.##") + " (+" + str.tostring(pnl, "#.#") + ")", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+        else
+            trail_active := true, ext_price := low
+            cur_sl := math.min(cur_sl, ext_price + trail_pts)
 
-// --- КОНТУР 2: ЧИСТЫЙ ВИЗУАЛЬНЫЙ ИНДИКАТОР ---
+    else if trail_active
+        ext_price := math.min(ext_price, low)
+        cur_sl := math.min(cur_sl, ext_price + trail_pts)
+
+plot(enable_test and t_dir != 0 ? cur_sl : na, "Активный стоп", color=trail_active ? color.lime : color.orange, style=plot.style_linebr, linewidth=2)
+// Отображение серой метки для текущей незакрытой сделки на правом краю графика
+if enable_test and barstate.islast and t_dir != 0
+    float open_pnl = t_dir == 1 ? (close - entry_p) : (entry_p - close)
+    string sign_str = open_pnl >= 0 ? "+" : ""
+    string dir_str  = t_dir == 1 ? "LONG" : "SHORT"
+    label.new(bar_index + 1, close, "В работе " + dir_str + " (" + sign_str + str.tostring(open_pnl, "#.#") + " п.)", style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+
+plot(enable_test and t_dir != 0 and not trail_active ? cur_tp : na, "Линия активации трейлинга", color=color.aqua, style=plot.style_linebr, linewidth=1)
+
+// --- КОНТУР 2: ВИЗУАЛЬНЫЙ ИНДИКАТОР СПРАВА НАЛЕВО ---
 var line[]  vis_lines  = array.new_line()
 var box[]   vis_boxes  = array.new_box()
 var label[] vis_labels = array.new_label()
