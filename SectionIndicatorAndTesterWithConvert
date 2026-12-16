@@ -1,0 +1,242 @@
+//@version=5
+indicator("4. Коридоры + Конвертер Мосбиржи v4.1", overlay=true, max_lines_count=400, max_labels_count=500, max_boxes_count=200)
+
+// --- 1. ПАРАМЕТРЫ КОРИДОРА (В ПУНКТАХ ГРАФИКА TV) ---
+g1 = "1. ПАРАМЕТРЫ КОРИДОРА"
+lookback      = input.int(25, "Длина коридора (свечей N)", minval=15, maxval=300, group=g1)
+zone_pts      = input.float(14.0, "Допуск касания (пункты TV)", step=1.0, minval=0.5, group=g1)
+min_touches   = input.int(5, "Мин. касаний каждой границы", minval=2, maxval=30, group=g1)
+max_width_pts = input.float(120.0, "Макс. ширина коридора (0 = без лимита)", step=10.0, minval=0.0, group=g1)
+
+// --- 2. ВИЗУАЛ СПРАВА НАЛЕВО ---
+g2 = "2. ВИЗУАЛ СПРАВА НАЛЕВО (ИСТОРИЯ)"
+vis_mode      = input.string("Только текущие N свечей", "Режим отрисовки коридоров", options=["Только текущие N свечей", "Блоками по N свечей (вся история)", "Скрыть коробки"], group=g2)
+blocks_cn     = input.int(5, "Макс. число блоков (для истории)", minval=1, maxval=40, group=g2)
+
+// --- 3. ТОРГОВЫЙ ТЕСТЕР (В ПУНКТАХ ГРАФИКА TV) ---
+g3 = "3. ТОРГОВЫЙ ТЕСТЕР (СЛЕВА НАПРАВО)"
+enable_test   = input.bool(true, "Включить торговый тестер", group=g3)
+show_t_boxes  = input.bool(true, "Рисовать коробки, по которым входил тестер", group=g3)
+test_boxes    = input.int(10, "Глубина теста (кол-во боксов по N свечей)", minval=2, maxval=40, group=g3)
+sl_pts        = input.float(1.1, "Стоп-лосс за границей (пункты TV)", step=0.1, minval=0.1, group=g3)
+tp_mode       = input.string("Противоположная граница (100%)", "Уровень цели / активации", options=["80% коридора (не доходя до края)", "Середина коридора (50%)", "Противоположная граница (100%)"], group=g3)
+exit_type     = input.string("Трейлинг-стоп при достижении цели", "Действие при достижении цели", options=["Закрыть по Тейк-профиту", "Трейлинг-стоп при достижении цели"], group=g3)
+trail_pts     = input.float(19.0, "Отступ трейлинг-стопа (пункты TV)", step=1.0, minval=1.0, group=g3)
+max_t_day     = input.int(2, "Макс. сделок в день", minval=1, maxval=20, group=g3)
+
+// --- 4. КОНВЕРТЕР ПОД МОСБИРЖУ ---
+g4 = "4. КОНВЕРТЕР ПОД МОСБИРЖУ"
+use_conv      = input.bool(true, "Включить пересчёт в фьючерс Мосбиржи", group=g4)
+fut_preset    = input.string("Какао Лондон (LCC -> CCG7)", "Инструмент Мосбиржи", options=["Какао Лондон (LCC -> CCG7)", "Какао США (CC1! -> CCG7)", "Золото (XAUUSD -> GOLD)", "Nasdaq (NQ1!/US100 -> NASD)", "Серебро (XAGUSD -> SILV)", "Нефть Brent (UKOIL -> BR)", "Свой инструмент (1 к 1)"], group=g4)
+usd_rub       = input.float(85.0, "USD/RUB (курс доллара к рублю)", step=0.5, minval=1.0, group=g4)
+curr_usd      = input.float(1.28, "Currency/USD (курс валюты графика к $)", step=0.01, minval=0.01, group=g4)
+
+// --- ФУНКЦИИ ПЕРЕСЧЁТА ЦЕНЫ И ПУНКТОВ В МОСБИРЖУ И РУБЛИ ---
+f_to_moex(float val) =>
+    if not use_conv
+        val
+    else
+        fut_preset == "Какао Лондон (LCC -> CCG7)" ? (val * curr_usd / 10.0) : fut_preset == "Какао США (CC1! -> CCG7)" ? (val / 10.0) : val
+
+f_to_rub(float moex_pts) =>
+    // Стоимость 1 пункта фьючерса Мосбиржи в рублях на 1 контракт
+    float pt_rub = fut_preset == "Какао Лондон (LCC -> CCG7)" or fut_preset == "Какао США (CC1! -> CCG7)" ? (0.1 * usd_rub) : fut_preset == "Nasdaq (NQ1!/US100 -> NASD)" ? (0.01 * usd_rub) : fut_preset == "Нефть Brent (UKOIL -> BR)" ? (10.0 * usd_rub) : usd_rub
+    moex_pts * pt_rub
+
+string price_fmt = use_conv and (fut_preset == "Какао Лондон (LCC -> CCG7)" or fut_preset == "Какао США (CC1! -> CCG7)") ? "#.#" : "#.##"
+
+// --- ПОИСК КОРИДОРА ---
+f_find_corridor(int start_idx, int end_idx) =>
+    float hh = high[start_idx]
+    float ll = low[start_idx]
+    for i = start_idx to end_idx
+        if high[i] > hh
+            hh := high[i]
+        if low[i] < ll
+            ll := low[i]
+
+    float mid = (hh + ll) / 2.0
+    float step_up = (hh - mid) / 10.0
+    float step_dn = (mid - ll) / 10.0
+
+    float best_top = hh
+    int max_top_hits = 0
+    if step_up > 0
+        for j = 1 to 10
+            float lvl = mid + j * step_up
+            int hits = 0
+            for i = start_idx to end_idx
+                if high[i] >= lvl - zone_pts and high[i] <= lvl + zone_pts and close[i] <= lvl
+                    hits += 1
+            if hits > max_top_hits
+                max_top_hits := hits
+                best_top := lvl
+
+    float best_bot = ll
+    int max_bot_hits = 0
+    if step_dn > 0
+        for j = 1 to 10
+            float lvl = mid - j * step_dn
+            int hits = 0
+            for i = start_idx to end_idx
+                if low[i] <= lvl + zone_pts and low[i] >= lvl - zone_pts and close[i] >= lvl
+                    hits += 1
+            if hits > max_bot_hits
+                max_bot_hits := hits
+                best_bot := lvl
+    [best_top, max_top_hits, best_bot, max_bot_hits]
+
+// --- КОНТУР 1: ТОРГОВЫЙ ТЕСТЕР ---
+var float entry_p = na, var int entry_bar = na, var float cur_sl = na, var float cur_tp = na
+var bool trail_active = false, var float ext_price = na
+var int t_dir = 0, var int t_today = 0
+var int tot_days = 0, var int closed_trades = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0
+
+int max_test_bars = test_boxes * lookback
+int bars_from_end = last_bar_index - bar_index
+bool in_test_zone = bars_from_end <= (max_test_bars - lookback) and bar_index >= lookback
+
+if in_test_zone and ta.change(time("D")) != 0
+    tot_days += 1, t_today := 0
+
+bool skip_bar = false
+if enable_test and in_test_zone and t_dir == 0 and t_today < max_t_day and not barstate.islast
+    [t_top, t_hits, b_bot, b_hits] = f_find_corridor(1, lookback)
+    float cor_w = t_top - b_bot
+    bool width_ok = (cor_w > zone_pts * 2) and (max_width_pts == 0 or cor_w <= max_width_pts)
+    bool valid_c  = t_hits >= min_touches and b_hits >= min_touches and width_ok
+
+    if valid_c
+        bool sig_long  = low <= b_bot + zone_pts and low >= b_bot - zone_pts and close > b_bot and close > open
+        bool sig_short = high >= t_top - zone_pts and high <= t_top + zone_pts and close < t_top and close < open
+
+        if sig_long or sig_short
+            if show_t_boxes
+                box.new(bar_index - lookback, t_top, bar_index - 1, b_bot, border_color=color.new(color.orange, 20), border_style=line.style_dashed, border_width=1, bgcolor=color.new(color.orange, 93))
+
+            if sig_long
+                entry_p := close, entry_bar := bar_index, t_dir := 1, t_today += 1, skip_bar := true, trail_active := false, ext_price := close
+                cur_sl := b_bot - sl_pts
+                cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (b_bot + cor_w * 0.8) : tp_mode == "Середина коридора (50%)" ? (b_bot + cor_w * 0.5) : t_top
+                label.new(bar_index, low, "In LONG @ " + str.tostring(f_to_moex(entry_p), price_fmt), style=label.style_label_up, color=color.blue, textcolor=color.white, size=size.small)
+
+            else if sig_short
+                entry_p := close, entry_bar := bar_index, t_dir := -1, t_today += 1, skip_bar := true, trail_active := false, ext_price := close
+                cur_sl := t_top + sl_pts
+                cur_tp := tp_mode == "80% коридора (не доходя до края)" ? (t_top - cor_w * 0.8) : tp_mode == "Середина коридора (50%)" ? (t_top - cor_w * 0.5) : b_bot
+                label.new(bar_index, high, "In SHORT @ " + str.tostring(f_to_moex(entry_p), price_fmt), style=label.style_label_down, color=color.purple, textcolor=color.white, size=size.small)
+
+if enable_test and t_dir == 1 and not skip_bar
+    if low <= cur_sl
+        float exit_p = open <= cur_sl ? open : cur_sl
+        float pnl_m = f_to_moex(exit_p) - f_to_moex(entry_p)
+        if pnl_m > 0
+            g_prof += pnl_m, wins += 1
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.lime, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "Trail LONG @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (+" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_down, color=color.lime, textcolor=color.black, size=size.small)
+        else
+            g_loss += math.abs(pnl_m)
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "STOP @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_up, color=color.red, textcolor=color.white, size=size.small)
+        closed_trades += 1, t_dir := 0, trail_active := false
+
+    else if not trail_active and high >= cur_tp
+        if exit_type == "Закрыть по Тейк-профиту"
+            float exit_p = open >= cur_tp ? open : cur_tp
+            float pnl_m = f_to_moex(exit_p) - f_to_moex(entry_p)
+            g_prof += pnl_m, wins += 1, closed_trades += 1, t_dir := 0
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "Out LONG @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (+" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_down, color=color.green, textcolor=color.white, size=size.small)
+        else
+            trail_active := true, ext_price := high
+            cur_sl := math.max(cur_sl, ext_price - trail_pts)
+
+    else if trail_active
+        ext_price := math.max(ext_price, high)
+        cur_sl := math.max(cur_sl, ext_price - trail_pts)
+
+else if enable_test and t_dir == -1 and not skip_bar
+    if high >= cur_sl
+        float exit_p = open >= cur_sl ? open : cur_sl
+        float pnl_m = f_to_moex(entry_p) - f_to_moex(exit_p)
+        if pnl_m > 0
+            g_prof += pnl_m, wins += 1
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.lime, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "Trail SHORT @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (+" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small)
+        else
+            g_loss += math.abs(pnl_m)
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.red, style=line.style_dotted, width=2)
+            label.new(bar_index, high, "STOP @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small)
+        closed_trades += 1, t_dir := 0, trail_active := false
+
+    else if not trail_active and low <= cur_tp
+        if exit_type == "Закрыть по Тейк-профиту"
+            float exit_p = open <= cur_tp ? open : cur_tp
+            float pnl_m = f_to_moex(entry_p) - f_to_moex(exit_p)
+            g_prof += pnl_m, wins += 1, closed_trades += 1, t_dir := 0
+            line.new(entry_bar, entry_p, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
+            label.new(bar_index, low, "Out SHORT @ " + str.tostring(f_to_moex(exit_p), price_fmt) + " (+" + str.tostring(pnl_m, "#.##") + ")", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+        else
+            trail_active := true, ext_price := low
+            cur_sl := math.min(cur_sl, ext_price + trail_pts)
+
+    else if trail_active
+        ext_price := math.min(ext_price, low)
+        cur_sl := math.min(cur_sl, ext_price + trail_pts)
+
+// Серая плашка для текущей активной сделки справа
+if enable_test and barstate.islast and t_dir != 0
+    float open_pnl = t_dir == 1 ? (f_to_moex(close) - f_to_moex(entry_p)) : (f_to_moex(entry_p) - f_to_moex(close))
+    string s_str = open_pnl >= 0 ? "+" : ""
+    string d_str = t_dir == 1 ? "LONG" : "SHORT"
+    label.new(bar_index + 1, close, "В работе " + d_str + " @ " + str.tostring(f_to_moex(close), price_fmt) + " (" + s_str + str.tostring(open_pnl, "#.##") + ")", style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+
+plot(enable_test and t_dir != 0 ? cur_sl : na, "Активный стоп", color=trail_active ? color.lime : color.orange, style=plot.style_linebr, linewidth=2)
+plot(enable_test and t_dir != 0 and not trail_active ? cur_tp : na, "Линия активации трейлинга", color=color.aqua, style=plot.style_linebr, linewidth=1)
+
+// --- КОНТУР 2: ЧИСТЫЙ ВИЗУАЛЬНЫЙ ИНДИКАТОР ---
+var line[]  vis_lines  = array.new_line()
+var box[]   vis_boxes  = array.new_box()
+var label[] vis_labels = array.new_label()
+
+if barstate.islast
+    for l in vis_lines
+        line.delete(l)
+    array.clear(vis_lines)
+    for b in vis_boxes
+        box.delete(b)
+    array.clear(vis_boxes)
+    for lb in vis_labels
+        label.delete(lb)
+    array.clear(vis_labels)
+
+    if vis_mode != "Скрыть коробки"
+        int total_b = vis_mode == "Только текущие N свечей" ? 1 : blocks_cn
+        for k = 0 to total_b - 1
+            int s_idx = k * lookback
+            int e_idx = (k + 1) * lookback - 1
+            if bar_index >= e_idx
+                [v_top, v_th, v_bot, v_bh] = f_find_corridor(s_idx, e_idx)
+                int x_l = bar_index - e_idx
+                int x_r = bar_index - s_idx
+                array.push(vis_lines, line.new(x_l, v_top, x_r, v_top, color=color.red, width=2))
+                array.push(vis_lines, line.new(x_l, v_bot, x_r, v_bot, color=color.green, width=2))
+                array.push(vis_boxes, box.new(x_l, v_top, x_r, v_bot, border_color=na, bgcolor=color.new(color.blue, 94)))
+                array.push(vis_labels, label.new(x_r, v_top, "Верх: " + str.tostring(f_to_moex(v_top), price_fmt) + " (" + str.tostring(v_th) + " кас.)", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.small))
+                array.push(vis_labels, label.new(x_r, v_bot, "Низ: " + str.tostring(f_to_moex(v_bot), price_fmt) + " (" + str.tostring(v_bh) + " кас.)", style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small))
+
+// --- ИТОГОВАЯ ТАБЛИЦА ---
+net = g_prof - g_loss, avg_d = tot_days > 0 ? net / tot_days : 0.0, avg_w = wins > 0 ? g_prof / wins : 0.0
+wr = closed_trades > 0 ? (wins / float(closed_trades)) * 100.0 : 0.0, pf = g_loss > 0 ? g_prof / g_loss : na
+string unit_lbl = use_conv ? " (п. МБ / ₽)" : " (п. TV)"
+string net_str  = use_conv ? (str.tostring(net, "#.##") + " п. / " + str.tostring(f_to_rub(net), "#") + " ₽") : str.tostring(net, "#.##")
+string avgd_str = use_conv ? (str.tostring(avg_d, "#.##") + " п. / " + str.tostring(f_to_rub(avg_d), "#") + " ₽") : str.tostring(avg_d, "#.##")
+
+var table st = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 15), border_width=1)
+if barstate.islast and enable_test
+    table.cell(st, 0, 0, "Дней / Сделок:", text_color=color.white), table.cell(st, 1, 0, str.tostring(tot_days) + " / " + str.tostring(closed_trades), text_color=color.aqua)
+    table.cell(st, 0, 1, "Прибыльных:", text_color=color.white), table.cell(st, 1, 1, str.tostring(wins) + " (" + str.tostring(wr, "#.#") + "%)", text_color=color.white)
+    table.cell(st, 0, 2, "Средняя прибыль:", text_color=color.white), table.cell(st, 1, 2, str.tostring(avg_w, "#.##") + (use_conv ? " п." : ""), text_color=color.lime)
+    table.cell(st, 0, 3, "Profit Factor:", text_color=color.white), table.cell(st, 1, 3, na(pf) ? "—" : str.tostring(pf, "#.##"), text_color=pf >= 1.4 ? color.green : color.red)
+    table.cell(st, 0, 4, "Чистый итог" + unit_lbl + ":", text_color=color.white), table.cell(st, 1, 4, net_str, text_color=net >= 0 ? color.green : color.red)
+    table.cell(st, 0, 5, "Среднее в день:", text_color=color.white), table.cell(st, 1, 5, avgd_str, text_color=avg_d >= 0 ? color.green : color.red)
