@@ -1,12 +1,12 @@
 //@version=5
-indicator("5. Уровни S/R (Эталон + Лоты v2.1)", overlay=true, max_lines_count=400, max_labels_count=450)
+indicator("5. Уровни S/R (Эталон v2.4)", overlay=true, max_lines_count=400, max_labels_count=450)
 
 // --- 1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ ---
 g1 = "1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ"
-go_pct        = input.float(17.0, "Примерное ГО контракта (% от цены)", step=0.5, minval=1.0, maxval=100.0, group=g1)
 use_conv      = input.bool(true, "Включить пересчёт в фьючерс Мосбиржи", group=g1)
 fut_preset    = input.string("Какао Лондон (LCC -> CCG7)", "Инструмент Мосбиржи", options=["Какао Лондон (LCC -> CCG7)", "Какао США (CC1! -> CCG7)", "Золото (XAUUSD -> GOLD)", "Nasdaq (NQ1!/US100 -> NASD)", "Серебро (XAGUSD -> SILV)", "Нефть Brent (UKOIL -> BR)", "Свой инструмент (1 к 1)"], group=g1)
 base_lots     = input.int(1, "Базовое кол-во контрактов (лотов)", minval=1, maxval=100, group=g1)
+go_pct        = input.float(17.0, "Примерное ГО контракта (% от цены)", step=0.5, minval=1.0, maxval=100.0, group=g1)
 usd_rub       = input.float(85.0, "USD/RUB (курс доллара к рублю)", step=0.5, minval=1.0, group=g1)
 curr_usd      = input.float(1.0064, "Currency/USD (курс валюты графика к $)", step=0.0005, minval=0.01, group=g1)
 spread_moex   = input.float(0.4, "Спред + комиссия на сделку (пункты МБ)", step=0.1, minval=0.0, group=g1)
@@ -157,10 +157,10 @@ if use_alerts and barstate.isconfirmed and array.size(cur_lvls) > 0
         if l_s >= 4 and math.abs(close - l_p) <= zone_pts
             alert(syminfo.ticker + ": уровень [" + (l_p <= close ? "S" : "R") + str.tostring(l_s) + "], МБ: " + str.tostring(f_to_moex(l_p), p_fmt), alert.freq_once_per_bar_close)
 
-var int t_dir = 0, var float avg_entry = na, var float tot_qty = 0.0, var int adds_done = 0
+var int t_dir = 0, var float avg_entry = na, var float last_add_p = na, var float tot_qty = 0.0, var int adds_done = 0
 var float cur_sl = na, var float tp1_p = na, var float tp2_p = na, var bool tp1_hit = false, var int entry_bar = na
 var bool trail_act = false, var float ext_p = na
-var int t_today = 0, var int tot_days = 0, var int closed_s = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0, var float series_pnl = 0.0, var float max_dd = 0.0, var float max_dd_pts = 0.0
+var int t_today = 0, var int tot_days = 0, var int closed_s = 0, var int wins = 0, var float g_prof = 0.0, var float g_loss = 0.0, var float series_pnl = 0.0, var float max_dd = 0.0, var float max_dd_pts = 0.0, var float max_qty_used = 0.0
 
 bool in_test = (last_bar_index - bar_index) <= test_bars and bar_index > sr_lookback
 if in_test and ta.change(time("D")) != 0
@@ -192,7 +192,7 @@ if enable_test and in_test and t_dir == 0 and t_today < max_t_day and not barsta
                     break
     if sig_dir != 0
         [t1_f, t2_f, t3_f] = f_find_targets(cur_lvls, cur_strs, close, sig_dir)
-        t_dir := sig_dir, avg_entry := close, tot_qty := float(base_lots), adds_done := 0, tp1_hit := false, trail_act := false, ext_p := close, entry_bar := bar_index, t_today += 1, skip_b := true, series_pnl := 0.0
+        t_dir := sig_dir, avg_entry := close, last_add_p := close, tot_qty := float(base_lots), adds_done := 0, tp1_hit := false, trail_act := false, ext_p := close, entry_bar := bar_index, t_today += 1, skip_b := true, series_pnl := 0.0
         cur_sl := sig_dir == 1 ? (trig_lvl - sl_pts) : (trig_lvl + sl_pts)
         tp1_p := tp_mode == "100% на 2-м уровне (TP2)" ? t2_f : tp_mode == "100% на 3-м уровне (TP3)" ? t3_f : t1_f
         tp2_p := t2_f
@@ -283,15 +283,15 @@ if enable_test and t_dir != 0 and not skip_b
                 for idx = 0 to array.size(cur_lvls) - 1
                     float lp = array.get(cur_lvls, idx), int ls = array.get(cur_strs, idx)
                     if ls >= min_str_add
-                        if t_dir == 1 and lp <= avg_entry - min_step_pts and low <= lp + zone_pts and close > lp
+                        if t_dir == 1 and lp <= last_add_p - min_step_pts and low <= lp + zone_pts and close > lp
                             float add_q = math.max(1.0, math.round(base_lots * math.pow(add_mult, adds_done + 1)))
-                            avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp - sl_pts
+                            avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), last_add_p := lp, tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp - sl_pts
                             tp1_p := tp_after_add == "Общий безубыток + профит" ? (avg_entry + be_plus_pts) : tp1_p
                             label.new(bar_index, low, "+Докупка #" + str.tostring(adds_done) + " (" + str.tostring(add_q, "#") + "л) @ " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_up, color=color.teal, textcolor=color.white, size=size.small)
                             break
-                        if t_dir == -1 and lp >= avg_entry + min_step_pts and high >= lp - zone_pts and close < lp
+                        if t_dir == -1 and lp >= last_add_p + min_step_pts and high >= lp - zone_pts and close < lp
                             float add_q = math.max(1.0, math.round(base_lots * math.pow(add_mult, adds_done + 1)))
-                            avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp + sl_pts
+                            avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), last_add_p := lp, tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp + sl_pts
                             tp1_p := tp_after_add == "Общий безубыток + профит" ? (avg_entry - be_plus_pts) : tp1_p
                             label.new(bar_index, high, "+Докупка #" + str.tostring(adds_done) + " (" + str.tostring(add_q, "#") + "л) @ " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_down, color=color.teal, textcolor=color.white, size=size.small)
                             break
@@ -309,7 +309,6 @@ if enable_test and t_dir != 0 and not skip_b
                 label.new(bar_index, t_dir == 1 ? low : high, (tp1_hit ? "БУ 50% @ " : "STOP @ ") + str.tostring(f_to_moex(exit_p), p_fmt) + " (" + str.tostring(net_m, "#.##") + ")", style=t_dir == 1 ? label.style_label_up : label.style_label_down, color=tp1_hit ? color.aqua : color.red, textcolor=tp1_hit ? color.black : color.white, size=size.small)
                 t_dir := 0
 
-var float max_qty_used = 0.0
 float bar_worst = t_dir == 1 ? math.max(low, cur_sl) : math.min(high, cur_sl)
 float step_dd_p = enable_test and t_dir != 0 ? math.max(0.0, (t_dir == 1 ? (f_to_moex(avg_entry) - f_to_moex(bar_worst)) : (f_to_moex(bar_worst) - f_to_moex(avg_entry))) + spread_moex) : 0.0
 float open_dd   = enable_test and t_dir != 0 ? math.max(0.0, step_dd_p * tot_qty - series_pnl) : 0.0
@@ -339,6 +338,10 @@ if barstate.islast
                     array.push(sr_lines, line.new(bar_index - sr_lookback, lp, bar_index + 12, lp, extend=extend.right, color=c_l, width=s_tier <= 2 ? 1 : s_tier <= 4 ? 2 : 3, style=s_tier == 1 ? line.style_dotted : s_tier == 2 ? line.style_dashed : line.style_solid))
                     array.push(sr_labels, label.new(bar_index + 12, lp, (ld == 1 ? "S" : "R") + str.tostring(s_tier) + " | " + str.tostring(f_to_moex(lp), p_fmt), style=label.style_label_left, color=c_l, textcolor=color.white, size=size.small))
                     drawn += 1
+                    array.push(sr_labels, label.new(bar_index + 12, lp, (ld == 1 ? "S" : "R") + str.tostring(s_tier) + " | " + str.tostring(f_to_moex(lp), p_fmt), style=label.style_label_left, color=c_l, textcolor=color.white, size=size.small))
+                    drawn += 1
+    if use_conv
+        label.new(bar_index + 1, close, "МБ сейчас: " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_left, color=color.new(#FFD54F, 10), textcolor=color.black, size=size.normal)
     if enable_test and t_dir != 0
         label.new(bar_index + 2, avg_entry, "Средняя МБ (" + str.tostring(tot_qty, "#.#") + "л): " + str.tostring(f_to_moex(avg_entry), p_fmt), style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
         if not trail_act and not tp1_hit
@@ -351,9 +354,9 @@ if barstate.islast
             for idx = 0 to array.size(cur_lvls) - 1
                 float lp = array.get(cur_lvls, idx), int ls = array.get(cur_strs, idx)
                 if ls >= min_str_add
-                    if t_dir == 1 and lp <= avg_entry - min_step_pts and (na(next_lvl) or lp > next_lvl)
+                    if t_dir == 1 and lp <= last_add_p - min_step_pts and (na(next_lvl) or lp > next_lvl)
                         next_lvl := lp
-                    if t_dir == -1 and lp >= avg_entry + min_step_pts and (na(next_lvl) or lp < next_lvl)
+                    if t_dir == -1 and lp >= last_add_p + min_step_pts and (na(next_lvl) or lp < next_lvl)
                         next_lvl := lp
             if not na(next_lvl)
                 float next_q = math.max(1.0, math.round(base_lots * math.pow(add_mult, adds_done + 1)))
@@ -365,7 +368,6 @@ string n_str = use_conv ? (str.tostring(net, "#.##") + " п. / " + str.tostring(
 string d_str = use_conv ? (str.tostring(avg_d, "#.##") + " п. / " + str.tostring(f_to_rub(avg_d), "#") + " ₽") : str.tostring(avg_d, "#.##")
 string dd_str = use_conv ? (str.tostring(max_dd_pts, "#.##") + " п. / " + str.tostring(f_to_rub(max_dd), "#") + " ₽") : str.tostring(max_dd_pts, "#.##")
 
-float lot_mult    = (fut_preset == "Какао Лондон (LCC -> CCG7)" or fut_preset == "Какао США (CC1! -> CCG7)") ? 10.0 : 1.0
 float one_lot_rub = use_conv ? f_to_rub(f_to_moex(close)) : close
 float max_go_rub  = max_qty_used * one_lot_rub * (go_pct / 100.0)
 string mq_str     = str.tostring(max_qty_used, "#") + " л." + (use_conv ? (" (~" + str.tostring(max_go_rub, "#") + " ₽)") : "")
