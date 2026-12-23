@@ -1,7 +1,7 @@
 //@version=5
-indicator("5. Уровни S/R + 1m Трейлинг + Сетка v1.6", overlay=true, max_lines_count=400, max_labels_count=450)
+indicator("5. Уровни S/R (Эталон v2.0)", overlay=true, max_lines_count=400, max_labels_count=450)
 
-// --- 1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ (РАБОТАЮТ ВСЕГДА) ---
+// --- 1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ ---
 g1 = "1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ"
 use_conv      = input.bool(true, "Включить пересчёт в фьючерс Мосбиржи", group=g1)
 fut_preset    = input.string("Какао Лондон (LCC -> CCG7)", "Инструмент Мосбиржи", options=["Какао Лондон (LCC -> CCG7)", "Какао США (CC1! -> CCG7)", "Золото (XAUUSD -> GOLD)", "Nasdaq (NQ1!/US100 -> NASD)", "Серебро (XAGUSD -> SILV)", "Нефть Brent (UKOIL -> BR)", "Свой инструмент (1 к 1)"], group=g1)
@@ -14,57 +14,63 @@ min_str_show  = input.int(1, "Мин. сила уровня для отрисо�
 max_lvls_show = input.int(12, "Макс. уровней на экране", minval=2, maxval=30, group=g1)
 use_alerts    = input.bool(false, "Алерты при подходе к уровню (сила 4-5)", group=g1)
 
-// --- 2. ЛОГИКА СДЕЛОК И ТРЕЙЛИНГ (РАБОТАЮТ ВСЕГДА) ---
-g2 = "2. ЛОГИКА СДЕЛОК И ТРЕЙЛИНГ (РАБОТАЮТ ВСЕГДА)"
+// --- 2. ЛОГИКА СДЕЛОК И РАЗДЕЛЬНЫЕ ФИЛЬТРЫ СИЛЫ ---
+g2 = "2. ЛОГИКА СДЕЛОК И ФИЛЬТРЫ СИЛЫ"
 enable_test   = input.bool(true, "Включить торговый тестер", group=g2)
 test_bars     = input.int(400, "Глубина теста (свечей от конца)", minval=50, maxval=2000, group=g2)
 trade_mode    = input.string("Отбой от уровня", "Стратегия входа", options=["Отбой от уровня", "Пробой уровня"], group=g2)
-min_str_trade = input.int(3, "Мин. сила уровня для входа и целей (1-5)", minval=1, maxval=5, group=g2)
-tp_mode       = input.string("100% на ближайшем уровне (TP1)", "Режим тейк-профита", options=["100% на ближайшем уровне (TP1)", "50% на 1-м уровне, 50% на 2-м"], group=g2)
-exit_type     = input.string("Трейлинг-стоп при достижении цели", "Действие при достижении цели", options=["Закрыть по Тейк-профиту", "Трейлинг-стоп при достижении цели"], group=g2)
-ltf_tf        = input.timeframe("1", "Младший ТФ для точного расчёта трейлинга", group=g2)
+min_str_entry = input.int(3, "Мин. сила уровня для ВХОДА (1-5)", minval=1, maxval=5, group=g2)
+min_str_tp    = input.int(3, "Мин. сила уровня для ТЕЙК-ПРОФИТА (1-5)", minval=1, maxval=5, group=g2)
+min_str_add   = input.int(1, "Мин. сила уровня для ДОКУПКИ (1-5)", minval=1, maxval=5, group=g2)
+tp_mode       = input.string("100% на 1-м уровне (TP1)", "Режим тейк-профита", options=["100% на 1-м уровне (TP1)", "100% на 2-м уровне (TP2)", "100% на 3-м уровне (TP3)", "50% на 1-м уровне, 50% на 2-м"], group=g2)
+exit_type     = input.string("Закрыть по Тейк-профиту", "Действие при достижении цели", options=["Закрыть по Тейк-профиту", "Трейлинг-стоп при достижении цели"], group=g2)
+ltf_tf        = input.timeframe("1", "Младший ТФ для расчёта трейлинга", group=g2)
 in_trail_pts  = input.float(15.0, "Отступ трейлинг-стопа (п. TV базы)", step=1.0, minval=0.05, group=g2)
 fail_action   = input.string("Усреднение (сетка уровней)", "Если цена пошла против сделки", options=["Жёсткий стоп-лосс", "Усреднение (сетка уровней)"], group=g2)
 max_adds      = input.int(2, "Макс. кол-во докупок (1-3)", minval=1, maxval=3, group=g2)
 add_mult      = input.float(1.5, "Множитель объёма каждой докупки", step=0.1, minval=1.0, maxval=3.0, group=g2)
-tp_after_add  = input.string("Общий безубыток + профит", "Цель после докупки", options=["Общий безубыток + профит", "Исходный уровень TP1"], group=g2)
+tp_after_add  = input.string("Общий безубыток + профит", "Цель после докупки", options=["Общий безубыток + профит", "Исходная цель сделки"], group=g2)
 max_t_day     = input.int(2, "Макс. новых серий сделок в день", minval=1, maxval=10, group=g2)
-// --- 3. ЗОНА ВЛИЯНИЯ АВТО-ПРЕСЕТА ТФ (МАСШТАБИРУЮТСЯ В АВТО-РЕЖИМЕ) ---
+// --- 3. ЗОНА ВЛИЯНИЯ АВТО-ПРЕСЕТА ТФ (ЭТАЛОН 30m = 1.0x) ---
 g3 = "3. ПАРАМЕТРЫ ПОД АВТО-ПРЕСЕТ ТФ"
 preset_mode   = input.string("Авто (по инструменту и ТФ)", "Режим параметров блока 3", options=["Авто (по инструменту и ТФ)", "Ручной (точные цифры ниже)"], group=g3)
+use_atr_zone  = input.bool(false, "Уровень склейки по ATR (10-14 п. базы)", group=g3)
 in_piv_len    = input.int(3, "Плечо разворота (фрактала)", minval=2, maxval=15, group=g3)
-in_htf_tf     = input.timeframe("240", "Старший ТФ для подтверждения (+1 к силе)", group=g3)
-in_zone_pts   = input.float(11.0, "Допуск склейки уровня (пункты TV)", step=0.5, minval=0.01, group=g3)
-in_min_tp     = input.float(20.0, "Мин. дистанция до целевого уровня (п. TV)", step=1.0, minval=0.05, group=g3)
+in_htf_tf     = input.timeframe("60", "Старший ТФ для подтверждения (+1 к силе)", group=g3)
+in_zone_pts   = input.float(12.0, "Допуск склейки уровня (пункты TV)", step=0.5, minval=0.01, group=g3)
+in_min_tp     = input.float(25.0, "Мин. дистанция между целевыми уровнями (п. TV)", step=1.0, minval=0.05, group=g3)
 in_fb_tp      = input.float(50.0, "Резервный TP, если уровней нет (п. TV)", step=1.0, minval=0.1, group=g3)
 in_step_pts   = input.float(25.0, "Мин. шаг до след. уровня докупки (п. TV)", step=1.0, minval=0.05, group=g3)
-in_be_plus    = input.float(9.0, "Профит к безубытку после докупки (п. TV)", step=0.5, minval=0.0, group=g3)
-in_sl_pts     = input.float(17.0, "Стоп за крайним уровнем (пункты TV)", step=0.5, minval=0.05, group=g3)
+in_be_plus    = input.float(18.0, "Профит к безубытку после докупки (п. TV)", step=0.5, minval=0.0, group=g3)
+in_sl_pts     = input.float(35.0, "Стоп за крайним уровнем (пункты TV)", step=0.5, minval=0.05, group=g3)
 
-// --- 4. ЗАЩИТНЫЕ ФИЛЬТРЫ (РАБОТАЮТ ВСЕГДА) ---
+// --- 4. ЗАЩИТНЫЕ ФИЛЬТРЫ ---
 g4 = "4. ЗАЩИТНЫЕ ФИЛЬТРЫ (EMA И ATR)"
-use_ema_flt   = input.bool(false, "Входить только по тренду EMA", group=g4)
+use_ema_flt   = input.bool(true, "Входить только по тренду EMA", group=g4)
 ema_len       = input.int(100, "Период трендовой EMA", minval=10, maxval=500, group=g4)
-show_ema      = input.bool(false, "Показывать линию EMA на графике", group=g4)
+show_ema      = input.bool(true, "Показывать линию EMA на графике", group=g4)
 use_atr_flt   = input.bool(false, "Блокировать вход на аномальных свечах (ATR)", group=g4)
 atr_mult_max  = input.float(2.2, "Макс. размер сигнальной свечи (в ATR)", step=0.1, minval=1.0, maxval=5.0, group=g4)
 
-// --- РАСЧЁТ КОЭФФИЦИЕНТОВ ---
+// --- РАСЧЁТ КОЭФФИЦИЕНТОВ (БАЗА 30m LCC) ---
 bool is_auto = preset_mode == "Авто (по инструменту и ТФ)"
 float inst_k = fut_preset == "Золото (XAUUSD -> GOLD)" ? 0.35 : fut_preset == "Nasdaq (NQ1!/US100 -> NASD)" ? 3.0 : fut_preset == "Серебро (XAGUSD -> SILV)" ? 0.015 : fut_preset == "Нефть Brent (UKOIL -> BR)" ? 0.025 : 1.0
 int tf_sec = timeframe.in_seconds()
 float tf_k = tf_sec <= 180 ? 0.25 : tf_sec <= 300 ? 0.40 : tf_sec <= 900 ? 0.65 : tf_sec <= 1800 ? 1.0 : tf_sec <= 3600 ? 1.45 : tf_sec <= 14400 ? 2.5 : 4.5
 float k_tot = inst_k * tf_k
 
+atr_val = ta.atr(14)
+
 float  trail_pts    = in_trail_pts * inst_k
 int    piv_len      = is_auto ? (tf_sec <= 300 ? 4 : 3) : in_piv_len
-string htf_tf       = is_auto ? (tf_sec <= 180 ? "15" : tf_sec <= 300 ? "60" : tf_sec <= 3600 ? "240" : tf_sec <= 14400 ? "1D" : "1W") : in_htf_tf
-float  zone_pts     = is_auto ? 11.0 * k_tot : in_zone_pts
-float  min_tp_dist  = is_auto ? 20.0 * k_tot : in_min_tp
+string htf_tf       = is_auto ? (tf_sec <= 180 ? "15" : tf_sec <= 300 ? "30" : tf_sec <= 1800 ? "60" : tf_sec <= 3600 ? "240" : tf_sec <= 14400 ? "1D" : "1W") : in_htf_tf
+float  base_zone    = is_auto ? 12.0 * k_tot : in_zone_pts
+float  zone_pts     = use_atr_zone ? math.max(10.0 * k_tot, math.min(14.0 * k_tot, atr_val * 0.45)) : base_zone
+float  min_tp_dist  = is_auto ? 25.0 * k_tot : in_min_tp
 float  fallback_tp  = is_auto ? 50.0 * k_tot : in_fb_tp
 float  min_step_pts = is_auto ? 25.0 * k_tot : in_step_pts
-float  be_plus_pts  = is_auto ? 9.0  * k_tot : in_be_plus
-float  sl_pts       = is_auto ? 17.0 * k_tot : in_sl_pts
+float  be_plus_pts  = is_auto ? 18.0 * k_tot : in_be_plus
+float  sl_pts       = is_auto ? 35.0 * k_tot : in_sl_pts
 f_to_moex(float val) =>
     not use_conv ? val : (fut_preset == "Какао Лондон (LCC -> CCG7)" ? (val * curr_usd / 10.0) : fut_preset == "Какао США (CC1! -> CCG7)" ? (val / 10.0) : val)
 
@@ -75,7 +81,6 @@ f_to_rub(float moex_pts) =>
 string p_fmt = use_conv and (fut_preset == "Какао Лондон (LCC -> CCG7)" or fut_preset == "Какао США (CC1! -> CCG7)") ? "#.#" : "#.##"
 
 ema_val = ta.ema(close, ema_len)
-atr_val = ta.atr(14)
 plot(show_ema ? ema_val : na, "Трендовая EMA", color=color.new(color.yellow, 25), linewidth=2)
 
 vol_sma = ta.sma(volume, 20)
@@ -114,26 +119,33 @@ f_get_levels() =>
             array.set(dirs, idx, array.get(lvls, idx) <= close ? 1 : -1)
     [lvls, strs, dirs]
 f_find_targets(float[] lvls, int[] strs, float ref_p, int dir) =>
-    float t1 = na, float t2 = na
+    float[] cand = array.new_float()
     if array.size(lvls) > 0
         for idx = 0 to array.size(lvls) - 1
-            if array.get(strs, idx) >= min_str_trade
+            if array.get(strs, idx) >= min_str_tp
                 float lp = array.get(lvls, idx)
-                if dir == 1 and lp >= ref_p + min_tp_dist
-                    if na(t1) or lp < t1
-                        t2 := t1, t1 := lp
-                    else if (na(t2) or lp < t2) and lp > t1 + min_tp_dist * 0.5
-                        t2 := lp
-                else if dir == -1 and lp <= ref_p - min_tp_dist
-                    if na(t1) or lp > t1
-                        t2 := t1, t1 := lp
-                    else if (na(t2) or lp > t2) and lp < t1 - min_tp_dist * 0.5
-                        t2 := lp
+                if (dir == 1 and lp >= ref_p + min_tp_dist) or (dir == -1 and lp <= ref_p - min_tp_dist)
+                    array.push(cand, lp)
+    if array.size(cand) > 1
+        array.sort(cand, dir == 1 ? order.ascending : order.descending)
+    float t1 = na, float t2 = na, float t3 = na
+    if array.size(cand) > 0
+        for i = 0 to array.size(cand) - 1
+            float p = array.get(cand, i)
+            if na(t1)
+                t1 := p
+            else if na(t2) and math.abs(p - t1) >= min_tp_dist * 0.5
+                t2 := p
+            else if na(t3) and not na(t2) and math.abs(p - t2) >= min_tp_dist * 0.5
+                t3 := p
+                break
     if na(t1)
         t1 := dir == 1 ? (ref_p + fallback_tp) : (ref_p - fallback_tp)
     if na(t2)
         t2 := dir == 1 ? (t1 + fallback_tp * 0.7) : (t1 - fallback_tp * 0.7)
-    [t1, t2]
+    if na(t3)
+        t3 := dir == 1 ? (t2 + fallback_tp * 0.7) : (t2 - fallback_tp * 0.7)
+    [t1, t2, t3]
 
 [cur_lvls, cur_strs, cur_dirs] = f_get_levels()
 
@@ -161,7 +173,7 @@ if enable_test and in_test and t_dir == 0 and t_today < max_t_day and not barsta
     float trig_lvl = na, int sig_dir = 0
     for idx = 0 to array.size(cur_lvls) - 1
         float lp = array.get(cur_lvls, idx), int ls = array.get(cur_strs, idx)
-        if ls >= min_str_trade
+        if ls >= min_str_entry
             if trade_mode == "Отбой от уровня"
                 if ema_long_ok and low <= lp + zone_pts and low >= lp - zone_pts and close > lp
                     trig_lvl := lp, sig_dir := 1
@@ -177,12 +189,15 @@ if enable_test and in_test and t_dir == 0 and t_today < max_t_day and not barsta
                     trig_lvl := lp, sig_dir := -1
                     break
     if sig_dir != 0
-        [t1_f, t2_f] = f_find_targets(cur_lvls, cur_strs, close, sig_dir)
+        [t1_f, t2_f, t3_f] = f_find_targets(cur_lvls, cur_strs, close, sig_dir)
         t_dir := sig_dir, avg_entry := close, tot_qty := 1.0, adds_done := 0, tp1_hit := false, trail_act := false, ext_p := close, entry_bar := bar_index, t_today += 1, skip_b := true, series_pnl := 0.0
-        cur_sl := sig_dir == 1 ? (trig_lvl - sl_pts) : (trig_lvl + sl_pts), tp1_p := t1_f, tp2_p := t2_f
+        cur_sl := sig_dir == 1 ? (trig_lvl - sl_pts) : (trig_lvl + sl_pts)
+        tp1_p := tp_mode == "100% на 2-м уровне (TP2)" ? t2_f : tp_mode == "100% на 3-м уровне (TP3)" ? t3_f : t1_f
+        tp2_p := t2_f
         label.new(bar_index, sig_dir == 1 ? low : high, (sig_dir == 1 ? "LONG @ " : "SHORT @ ") + str.tostring(f_to_moex(close), p_fmt), style=sig_dir == 1 ? label.style_label_up : label.style_label_down, color=sig_dir == 1 ? color.blue : color.purple, textcolor=color.white, size=size.small)
 if enable_test and t_dir != 0 and not skip_b
     bool is_trail = exit_type == "Трейлинг-стоп при достижении цели"
+    bool is_split = tp_mode == "50% на 1-м уровне, 50% на 2-м"
     int ltf_sz = array.size(ltf_h)
     bool use_ltf = is_trail and ltf_sz > 0 and (trail_act or (t_dir == 1 and high >= tp1_p) or (t_dir == -1 and low <= tp1_p))
 
@@ -193,7 +208,7 @@ if enable_test and t_dir != 0 and not skip_b
             float mo = array.get(ltf_o, m), float mh = array.get(ltf_h, m), float ml = array.get(ltf_l, m)
             if not trail_act
                 if not tp1_hit and ((t_dir == 1 and mh >= tp1_p) or (t_dir == -1 and ml <= tp1_p))
-                    if tp_mode == "100% на ближайшем уровне (TP1)" or adds_done > 0
+                    if not is_split or adds_done > 0
                         trail_act := true, ext_p := t_dir == 1 ? mh : ml
                         cur_sl := t_dir == 1 ? math.max(cur_sl, ext_p - trail_pts) : math.min(cur_sl, ext_p + trail_pts)
                     else
@@ -237,15 +252,16 @@ if enable_test and t_dir != 0 and not skip_b
         if not tp1_hit and ((t_dir == 1 and high >= tp1_p) or (t_dir == -1 and low <= tp1_p))
             float exit_p = t_dir == 1 ? (open >= tp1_p ? open : tp1_p) : (open <= tp1_p ? open : tp1_p)
             float raw_m  = t_dir == 1 ? (f_to_moex(exit_p) - f_to_moex(avg_entry)) : (f_to_moex(avg_entry) - f_to_moex(exit_p))
-            if tp_mode == "100% на ближайшем уровне (TP1)" or adds_done > 0
+            if not is_split or adds_done > 0
                 float net_m = (raw_m - spread_moex) * tot_qty
                 if net_m >= 0
                     g_prof += net_m, wins += 1
                 else
                     g_loss += math.abs(net_m)
                 closed_s += 1
+                string tp_tag = tp_mode == "100% на 2-м уровне (TP2)" ? "TP2" : tp_mode == "100% на 3-м уровне (TP3)" ? "TP3" : "TP1"
                 line.new(entry_bar, avg_entry, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
-                label.new(bar_index, t_dir == 1 ? high : low, "TP1 (" + str.tostring(tot_qty, "#.#") + "x) @ " + str.tostring(f_to_moex(exit_p), p_fmt) + " (+" + str.tostring(net_m, "#.##") + ")", style=t_dir == 1 ? label.style_label_down : label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+                label.new(bar_index, t_dir == 1 ? high : low, tp_tag + " (" + str.tostring(tot_qty, "#.#") + "x) @ " + str.tostring(f_to_moex(exit_p), p_fmt) + " (+" + str.tostring(net_m, "#.##") + ")", style=t_dir == 1 ? label.style_label_down : label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
                 t_dir := 0
             else
                 float half_q = tot_qty * 0.5
@@ -264,7 +280,7 @@ if enable_test and t_dir != 0 and not skip_b
             if not tp1_hit and fail_action == "Усреднение (сетка уровней)" and adds_done < max_adds and array.size(cur_lvls) > 0
                 for idx = 0 to array.size(cur_lvls) - 1
                     float lp = array.get(cur_lvls, idx), int ls = array.get(cur_strs, idx)
-                    if ls >= min_str_trade
+                    if ls >= min_str_add
                         if t_dir == 1 and lp <= avg_entry - min_step_pts and low <= lp + zone_pts and close > lp
                             float add_q = math.pow(add_mult, adds_done + 1)
                             avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp - sl_pts
@@ -277,6 +293,7 @@ if enable_test and t_dir != 0 and not skip_b
                             tp1_p := tp_after_add == "Общий безубыток + профит" ? (avg_entry - be_plus_pts) : tp1_p
                             label.new(bar_index, high, "+Докупка #" + str.tostring(adds_done) + " @ " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_down, color=color.teal, textcolor=color.white, size=size.small)
                             break
+
             if not did_add and ((t_dir == 1 and low <= cur_sl) or (t_dir == -1 and high >= cur_sl))
                 float exit_p = t_dir == 1 ? (open <= cur_sl ? open : cur_sl) : (open >= cur_sl ? open : cur_sl)
                 float raw_m  = t_dir == 1 ? (f_to_moex(exit_p) - f_to_moex(avg_entry)) : (f_to_moex(avg_entry) - f_to_moex(exit_p))
@@ -316,13 +333,12 @@ if barstate.islast
                     array.push(sr_labels, label.new(bar_index + 12, lp, (ld == 1 ? "S" : "R") + str.tostring(s_tier) + " | " + str.tostring(f_to_moex(lp), p_fmt), style=label.style_label_left, color=c_l, textcolor=color.white, size=size.small))
                     drawn += 1
     if enable_test and t_dir != 0
-        float m_tr = trail_pts * (not use_conv ? 1.0 : (fut_preset == "Какао Лондон (LCC -> CCG7)" ? (curr_usd / 10.0) : fut_preset == "Какао США (CC1! -> CCG7)" ? 0.1 : 1.0))
         label.new(bar_index + 2, avg_entry, "Средняя МБ (" + str.tostring(tot_qty, "#.#") + "x): " + str.tostring(f_to_moex(avg_entry), p_fmt), style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
         if not trail_act and not tp1_hit
-            label.new(bar_index + 2, tp1_p, (exit_type == "Трейлинг-стоп при достижении цели" ? "Старт трейла МБ: " : "TP1 МБ: ") + str.tostring(f_to_moex(tp1_p), p_fmt) + (exit_type == "Трейлинг-стоп при достижении цели" ? (" (отступ " + str.tostring(m_tr, "#.#") + ")") : ""), style=label.style_label_left, color=color.aqua, textcolor=color.black, size=size.small)
+            label.new(bar_index + 2, tp1_p, "Цель МБ: " + str.tostring(f_to_moex(tp1_p), p_fmt), style=label.style_label_left, color=color.aqua, textcolor=color.black, size=size.small)
         if not trail_act and tp_mode == "50% на 1-м уровне, 50% на 2-м" and adds_done == 0
             label.new(bar_index + 2, tp2_p, "TP2 МБ: " + str.tostring(f_to_moex(tp2_p), p_fmt), style=label.style_label_left, color=color.lime, textcolor=color.black, size=size.small)
-        label.new(bar_index + 2, cur_sl, (trail_act ? "Трейл-стоп МБ: " : "Стоп МБ: ") + str.tostring(f_to_moex(cur_sl), p_fmt), style=label.style_label_left, color=trail_act ? color.lime : color.orange, textcolor=color.black, size=size.small)
+        label.new(bar_index + 2, cur_sl, "Стоп МБ: " + str.tostring(f_to_moex(cur_sl), p_fmt), style=label.style_label_left, color=color.orange, textcolor=color.black, size=size.small)
 
 net = g_prof - g_loss, avg_d = tot_days > 0 ? net / tot_days : 0.0, wr = closed_s > 0 ? (wins / float(closed_s)) * 100.0 : 0.0, pf = g_loss > 0 ? g_prof / g_loss : na
 string u_lbl = use_conv ? " (п. МБ / ₽)" : " (п. TV)"
