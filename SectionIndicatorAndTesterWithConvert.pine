@@ -3,7 +3,7 @@ indicator("4. Коридоры + Конвертер Мосбиржи v4.1", over
 
 // --- 1. ПАРАМЕТРЫ КОРИДОРА (В ПУНКТАХ ГРАФИКА TV) ---
 g1 = "1. ПАРАМЕТРЫ КОРИДОРА"
-lookback      = input.int(25, "Длина коридора (свечей N)", minval=15, maxval=300, group=g1)
+lookback = input.int(25, "Длина коридора (свечей N)", minval=5, maxval=300, group=g1)
 zone_pts      = input.float(14.0, "Допуск касания (пункты TV)", step=1.0, minval=0.5, group=g1)
 min_touches   = input.int(5, "Мин. касаний каждой границы", minval=2, maxval=30, group=g1)
 max_width_pts = input.float(120.0, "Макс. ширина коридора (0 = без лимита)", step=10.0, minval=0.0, group=g1)
@@ -16,6 +16,7 @@ blocks_cn     = input.int(5, "Макс. число блоков (для исто
 // --- 3. ТОРГОВЫЙ ТЕСТЕР (В ПУНКТАХ ГРАФИКА TV) ---
 g3 = "3. ТОРГОВЫЙ ТЕСТЕР (СЛЕВА НАПРАВО)"
 enable_test   = input.bool(true, "Включить торговый тестер", group=g3)
+strict_color = input.bool(false, "Требовать цвет свечи по направлению (выкл для 1D/4H)", group=g3)
 show_t_boxes  = input.bool(true, "Рисовать коробки, по которым входил тестер", group=g3)
 test_boxes    = input.int(10, "Глубина теста (кол-во боксов по N свечей)", minval=2, maxval=40, group=g3)
 sl_pts        = input.float(1.1, "Стоп-лосс за границей (пункты TV)", step=0.1, minval=0.1, group=g3)
@@ -107,8 +108,8 @@ if enable_test and in_test_zone and t_dir == 0 and t_today < max_t_day and not b
     bool valid_c  = t_hits >= min_touches and b_hits >= min_touches and width_ok
 
     if valid_c
-        bool sig_long  = low <= b_bot + zone_pts and low >= b_bot - zone_pts and close > b_bot and close > open
-        bool sig_short = high >= t_top - zone_pts and high <= t_top + zone_pts and close < t_top and close < open
+        bool sig_long  = low <= b_bot + zone_pts and low >= b_bot - zone_pts and close > b_bot and (not strict_color or close > open)
+        bool sig_short = high >= t_top - zone_pts and high <= t_top + zone_pts and close < t_top and (not strict_color or close < open)
 
         if sig_long or sig_short
             if show_t_boxes
@@ -185,11 +186,26 @@ else if enable_test and t_dir == -1 and not skip_bar
         cur_sl := math.min(cur_sl, ext_price + trail_pts)
 
 // Серая плашка для текущей активной сделки справа
-if enable_test and barstate.islast and t_dir != 0
-    float open_pnl = t_dir == 1 ? (f_to_moex(close) - f_to_moex(entry_p)) : (f_to_moex(entry_p) - f_to_moex(close))
-    string s_str = open_pnl >= 0 ? "+" : ""
-    string d_str = t_dir == 1 ? "LONG" : "SHORT"
-    label.new(bar_index + 1, close, "В работе " + d_str + " @ " + str.tostring(f_to_moex(close), price_fmt) + " (" + s_str + str.tostring(open_pnl, "#.##") + ")", style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+// Пересчёт отступа трейлинга и дистанции стопа в пункты Мосбиржи
+float moex_scale_factor = not use_conv ? 1.0 : (fut_preset == "Какао Лондон (LCC -> CCG7)" ? (curr_usd / 10.0) : fut_preset == "Какао США (CC1! -> CCG7)" ? 0.1 : 1.0)
+float moex_trail_dist = trail_pts * moex_scale_factor
+
+// Серая плашка + ярлыки точных цен Мосбиржи для выставления заявок в терминале
+var label lbl_act_sl = na, var label lbl_act_tp = na
+if barstate.islast
+    label.delete(lbl_act_sl), label.delete(lbl_act_tp)
+    if enable_test and t_dir != 0
+        float open_pnl = t_dir == 1 ? (f_to_moex(close) - f_to_moex(entry_p)) : (f_to_moex(entry_p) - f_to_moex(close))
+        string s_str = open_pnl >= 0 ? "+" : ""
+        string d_str = t_dir == 1 ? "LONG" : "SHORT"
+        label.new(bar_index + 1, close, "В работе " + d_str + " @ " + str.tostring(f_to_moex(close), price_fmt) + " (" + s_str + str.tostring(open_pnl, "#.##") + ")", style=label.style_label_left, color=color.gray, textcolor=color.white, size=size.small)
+
+        string sl_txt = trail_active ? ("Трейл-стоп МБ: " + str.tostring(f_to_moex(cur_sl), price_fmt)) : ("Стоп МБ: " + str.tostring(f_to_moex(cur_sl), price_fmt))
+        lbl_act_sl := label.new(bar_index + 1, cur_sl, sl_txt, style=label.style_label_left, color=trail_active ? color.lime : color.orange, textcolor=trail_active ? color.black : color.white, size=size.small)
+
+        if not trail_active
+            string tp_txt = exit_type == "Закрыть по Тейк-профиту" ? ("Тейк МБ: " + str.tostring(f_to_moex(cur_tp), price_fmt)) : ("Старт трейла МБ: " + str.tostring(f_to_moex(cur_tp), price_fmt) + " (отступ " + str.tostring(moex_trail_dist, "#.#") + ")")
+            lbl_act_tp := label.new(bar_index + 1, cur_tp, tp_txt, style=label.style_label_left, color=color.aqua, textcolor=color.black, size=size.small)
 
 plot(enable_test and t_dir != 0 ? cur_sl : na, "Активный стоп", color=trail_active ? color.lime : color.orange, style=plot.style_linebr, linewidth=2)
 plot(enable_test and t_dir != 0 and not trail_active ? cur_tp : na, "Линия активации трейлинга", color=color.aqua, style=plot.style_linebr, linewidth=1)
