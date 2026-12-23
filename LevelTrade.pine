@@ -1,5 +1,5 @@
 //@version=5
-indicator("5. Уровни S/R (Эталон v2.4)", overlay=true, max_lines_count=400, max_labels_count=450)
+indicator("5. Уровни S/R (Эталон + Пуши v2.5)", overlay=true, max_lines_count=400, max_labels_count=450)
 
 // --- 1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ ---
 g1 = "1. ПОИСК УРОВНЕЙ И КОНВЕРТЕР МБ"
@@ -14,7 +14,7 @@ sr_lookback   = input.int(180, "Глубина поиска уровней (св
 vol_mult      = input.float(1.4, "Коэф. всплеска объёма (+1 к силе)", step=0.1, minval=1.0, group=g1)
 min_str_show  = input.int(1, "Мин. сила уровня для отрисовки (1-5)", minval=1, maxval=5, group=g1)
 max_lvls_show = input.int(12, "Макс. уровней на экране", minval=2, maxval=30, group=g1)
-use_alerts    = input.bool(false, "Алерты при подходе к уровню (сила 4-5)", group=g1)
+use_alerts    = input.bool(false, "Пуш-уведомления в приложение (вход/докупка/выход)", group=g1)
 
 // --- 2. ЛОГИКА СДЕЛОК И РАЗДЕЛЬНЫЕ ФИЛЬТРЫ СИЛЫ ---
 g2 = "2. ЛОГИКА СДЕЛОК И ФИЛЬТРЫ СИЛЫ"
@@ -151,12 +151,6 @@ f_find_targets(float[] lvls, int[] strs, float ref_p, int dir) =>
 
 [cur_lvls, cur_strs, cur_dirs] = f_get_levels()
 
-if use_alerts and barstate.isconfirmed and array.size(cur_lvls) > 0
-    for idx = 0 to array.size(cur_lvls) - 1
-        float l_p = array.get(cur_lvls, idx), int l_s = array.get(cur_strs, idx)
-        if l_s >= 4 and math.abs(close - l_p) <= zone_pts
-            alert(syminfo.ticker + ": уровень [" + (l_p <= close ? "S" : "R") + str.tostring(l_s) + "], МБ: " + str.tostring(f_to_moex(l_p), p_fmt), alert.freq_once_per_bar_close)
-
 var int t_dir = 0, var float avg_entry = na, var float last_add_p = na, var float tot_qty = 0.0, var int adds_done = 0
 var float cur_sl = na, var float tp1_p = na, var float tp2_p = na, var bool tp1_hit = false, var int entry_bar = na
 var bool trail_act = false, var float ext_p = na
@@ -197,6 +191,8 @@ if enable_test and in_test and t_dir == 0 and t_today < max_t_day and not barsta
         tp1_p := tp_mode == "100% на 2-м уровне (TP2)" ? t2_f : tp_mode == "100% на 3-м уровне (TP3)" ? t3_f : t1_f
         tp2_p := t2_f
         label.new(bar_index, sig_dir == 1 ? low : high, (sig_dir == 1 ? "LONG (" : "SHORT (") + str.tostring(tot_qty, "#.#") + "л) @ " + str.tostring(f_to_moex(close), p_fmt), style=sig_dir == 1 ? label.style_label_up : label.style_label_down, color=sig_dir == 1 ? color.blue : color.purple, textcolor=color.white, size=size.small)
+        if use_alerts and barstate.isconfirmed
+            alert((sig_dir == 1 ? "🟢 ВХОД LONG " : "🔴 ВХОД SHORT ") + str.tostring(tot_qty, "#") + "л @ " + str.tostring(f_to_moex(close), p_fmt) + " | Цель: " + str.tostring(f_to_moex(tp1_p), p_fmt) + " | Стоп: " + str.tostring(f_to_moex(cur_sl), p_fmt), alert.freq_once_per_bar_close)
 if enable_test and t_dir != 0 and not skip_b
     bool is_trail = exit_type == "Трейлинг-стоп при достижении цели"
     bool is_split = tp_mode == "50% на 1-м уровне, 50% на 2-м"
@@ -264,6 +260,8 @@ if enable_test and t_dir != 0 and not skip_b
                 string tp_tag = tp_mode == "100% на 2-м уровне (TP2)" ? "TP2" : tp_mode == "100% на 3-м уровне (TP3)" ? "TP3" : "TP1"
                 line.new(entry_bar, avg_entry, bar_index, exit_p, color=color.green, style=line.style_dotted, width=2)
                 label.new(bar_index, t_dir == 1 ? high : low, tp_tag + " (" + str.tostring(tot_qty, "#.#") + "л) @ " + str.tostring(f_to_moex(exit_p), p_fmt) + " (+" + str.tostring(net_m, "#.##") + ")", style=t_dir == 1 ? label.style_label_down : label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+                if use_alerts and barstate.isconfirmed
+                    alert("✅ ТЕЙК-ПРОФИТ " + tp_tag + " @ " + str.tostring(f_to_moex(exit_p), p_fmt) + " | Итог: +" + str.tostring(net_m, "#.##") + " п.", alert.freq_once_per_bar_close)
                 t_dir := 0
             else
                 float half_q = tot_qty * 0.5
@@ -283,17 +281,21 @@ if enable_test and t_dir != 0 and not skip_b
                 for idx = 0 to array.size(cur_lvls) - 1
                     float lp = array.get(cur_lvls, idx), int ls = array.get(cur_strs, idx)
                     if ls >= min_str_add
-                        if t_dir == 1 and lp <= last_add_p - min_step_pts and low <= lp + zone_pts and close > lp
+                        if t_dir == 1 and lp <= last_add_p - min_step_pts and close <= avg_entry - min_step_pts and low <= lp + zone_pts and close > lp
                             float add_q = math.max(1.0, math.round(base_lots * math.pow(add_mult, adds_done + 1)))
                             avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), last_add_p := lp, tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp - sl_pts
                             tp1_p := tp_after_add == "Общий безубыток + профит" ? (avg_entry + be_plus_pts) : tp1_p
                             label.new(bar_index, low, "+Докупка #" + str.tostring(adds_done) + " (" + str.tostring(add_q, "#") + "л) @ " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_up, color=color.teal, textcolor=color.white, size=size.small)
+                            if use_alerts and barstate.isconfirmed
+                                alert("➕ ДОКУПКА #" + str.tostring(adds_done) + " +" + str.tostring(add_q, "#") + "л @ " + str.tostring(f_to_moex(close), p_fmt) + " | Новая средняя: " + str.tostring(f_to_moex(avg_entry), p_fmt) + " | Новая цель: " + str.tostring(f_to_moex(tp1_p), p_fmt), alert.freq_once_per_bar_close)
                             break
-                        if t_dir == -1 and lp >= last_add_p + min_step_pts and high >= lp - zone_pts and close < lp
+                        if t_dir == -1 and lp >= last_add_p + min_step_pts and close >= avg_entry + min_step_pts and high >= lp - zone_pts and close < lp
                             float add_q = math.max(1.0, math.round(base_lots * math.pow(add_mult, adds_done + 1)))
                             avg_entry := (avg_entry * tot_qty + close * add_q) / (tot_qty + add_q), last_add_p := lp, tot_qty += add_q, adds_done += 1, did_add := true, cur_sl := lp + sl_pts
                             tp1_p := tp_after_add == "Общий безубыток + профит" ? (avg_entry - be_plus_pts) : tp1_p
                             label.new(bar_index, high, "+Докупка #" + str.tostring(adds_done) + " (" + str.tostring(add_q, "#") + "л) @ " + str.tostring(f_to_moex(close), p_fmt), style=label.style_label_down, color=color.teal, textcolor=color.white, size=size.small)
+                            if use_alerts and barstate.isconfirmed
+                                alert("➕ ДОКУПКА #" + str.tostring(adds_done) + " +" + str.tostring(add_q, "#") + "л @ " + str.tostring(f_to_moex(close), p_fmt) + " | Новая средняя: " + str.tostring(f_to_moex(avg_entry), p_fmt) + " | Новая цель: " + str.tostring(f_to_moex(tp1_p), p_fmt), alert.freq_once_per_bar_close)
                             break
 
             if not did_add and ((t_dir == 1 and low <= cur_sl) or (t_dir == -1 and high >= cur_sl))
@@ -307,6 +309,8 @@ if enable_test and t_dir != 0 and not skip_b
                 closed_s += 1
                 line.new(entry_bar, avg_entry, bar_index, exit_p, color=tp1_hit ? color.aqua : color.red, style=line.style_dotted, width=2)
                 label.new(bar_index, t_dir == 1 ? low : high, (tp1_hit ? "БУ 50% @ " : "STOP @ ") + str.tostring(f_to_moex(exit_p), p_fmt) + " (" + str.tostring(net_m, "#.##") + ")", style=t_dir == 1 ? label.style_label_up : label.style_label_down, color=tp1_hit ? color.aqua : color.red, textcolor=tp1_hit ? color.black : color.white, size=size.small)
+                if use_alerts and barstate.isconfirmed
+                    alert("🛑 ЗАКРЫТИЕ ПО СТОПУ @ " + str.tostring(f_to_moex(exit_p), p_fmt) + " | Итог: " + str.tostring(net_m, "#.##") + " п.", alert.freq_once_per_bar_close)
                 t_dir := 0
 
 float bar_worst = t_dir == 1 ? math.max(low, cur_sl) : math.min(high, cur_sl)
@@ -336,8 +340,6 @@ if barstate.islast
                     float lp = array.get(cur_lvls, idx), int ld = array.get(cur_dirs, idx)
                     color c_l = ld == 1 ? f_sup_col(s_tier) : f_res_col(s_tier)
                     array.push(sr_lines, line.new(bar_index - sr_lookback, lp, bar_index + 12, lp, extend=extend.right, color=c_l, width=s_tier <= 2 ? 1 : s_tier <= 4 ? 2 : 3, style=s_tier == 1 ? line.style_dotted : s_tier == 2 ? line.style_dashed : line.style_solid))
-                    array.push(sr_labels, label.new(bar_index + 12, lp, (ld == 1 ? "S" : "R") + str.tostring(s_tier) + " | " + str.tostring(f_to_moex(lp), p_fmt), style=label.style_label_left, color=c_l, textcolor=color.white, size=size.small))
-                    drawn += 1
                     array.push(sr_labels, label.new(bar_index + 12, lp, (ld == 1 ? "S" : "R") + str.tostring(s_tier) + " | " + str.tostring(f_to_moex(lp), p_fmt), style=label.style_label_left, color=c_l, textcolor=color.white, size=size.small))
                     drawn += 1
     if use_conv
